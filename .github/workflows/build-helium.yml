@@ -1,0 +1,185 @@
+name: Build & Release Helium APK
+
+on:
+  push:
+    branches:
+      - main
+      - master
+  workflow_dispatch:
+    inputs:
+      force_release:
+        description: "Force build and upload even if the release tag already exists"
+        type: boolean
+        required: false
+        default: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: helium-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  check-version:
+    name: Check app version
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      tag: ${{ steps.version.outputs.tag }}
+      should_release: ${{ steps.version.outputs.should_release }}
+      release_exists: ${{ steps.version.outputs.release_exists }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+
+      - name: Detect versionName change
+        id: version
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FORCE_RELEASE: ${{ github.event.inputs.force_release || 'false' }}
+        run: |
+          CURRENT_VERSION=$(python3 -c '
+          import re, pathlib
+          text = pathlib.Path("app/build.gradle.kts").read_text(encoding="utf-8")
+          m = re.search(r"versionName\s*=\s*\"([^\"]+)\"", text)
+          print(m.group(1).strip() if m else "")
+          ')
+
+          if [ -z "$CURRENT_VERSION" ]; then
+            echo "::error::Could not find versionName in app/build.gradle.kts"
+            exit 1
+          fi
+
+          TAG="v${CURRENT_VERSION}"
+          echo "version=${CURRENT_VERSION}" >> "$GITHUB_OUTPUT"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "Detected versionName: ${CURRENT_VERSION} (tag: ${TAG})"
+
+          PREV_VERSION=""
+          if git rev-parse --verify HEAD~1 >/dev/null 2>&1; then
+            PREV_VERSION=$(git show HEAD~1:app/build.gradle.kts 2>/dev/null | python3 -c '
+          import re, sys
+          text = sys.stdin.read()
+          m = re.search(r"versionName\s*=\s*\"([^\"]+)\"", text)
+          print(m.group(1).strip() if m else "")
+          ' || true)
+          fi
+          echo "Previous versionName: ${PREV_VERSION:-<none>}"
+
+          if gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
+            echo "release_exists=true" >> "$GITHUB_OUTPUT"
+            if [ "$FORCE_RELEASE" = "true" ]; then
+              echo "should_release=true" >> "$GITHUB_OUTPUT"
+              echo "Release ${TAG} already exists, but force_release=true — proceeding."
+            else
+              echo "should_release=false" >> "$GITHUB_OUTPUT"
+              echo "Release ${TAG} already exists and version did not change. Skipping build."
+            fi
+          else
+            echo "release_exists=false" >> "$GITHUB_OUTPUT"
+            echo "should_release=true" >> "$GITHUB_OUTPUT"
+            echo "Release ${TAG} does not exist yet — triggering build and release."
+          fi
+
+  build-and-release:
+    name: Build signed APK & publish release
+    needs: check-version
+    if: needs.check-version.outputs.should_release == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Validate signing secrets
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+        run: |
+          if [ -z "$KEYSTORE_BASE64" ] || [ -z "$STORE_PASSWORD" ]; then
+            echo "::error::Missing required repository secrets: KEYSTORE_BASE64 and STORE_PASSWORD."
+            echo "Add KEYSTORE_BASE64, STORE_PASSWORD, KEY_PASSWORD (optional), and KEY_ALIAS (optional, e.g. helium-key) in Settings > Secrets and variables > Actions."
+            exit 1
+          fi
+
+      - name: Decode release keystore & configure alias
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+        run: |
+          KEYSTORE_FILE="${RUNNER_TEMP}/helium-release.jks"
+          printf '%s' "$KEYSTORE_BASE64" | tr -d '\r\n ' | base64 --decode > "$KEYSTORE_FILE"
+          echo "KEYSTORE_PATH=${KEYSTORE_FILE}" >> "$GITHUB_ENV"
+
+          if [ -n "$KEY_ALIAS" ] && [ "$KEY_ALIAS" != "upload" ]; then
+            python3 -c '
+          import os, pathlib, re
+          alias = os.environ["KEY_ALIAS"].replace("\\", "\\\\").replace("\"", "\\\"")
+          p = pathlib.Path("app/build.gradle.kts")
+          text = p.read_text(encoding="utf-8")
+          updated, count = re.subn(
+              r"(keyAlias\s*=\s*)\"upload\"",
+              lambda m: f"{m.group(1)}\"{alias}\"",
+              text,
+              count=1
+          )
+          if count == 0:
+              raise SystemExit("Could not find keyAlias = \"upload\" in app/build.gradle.kts")
+          p.write_text(updated, encoding="utf-8")
+          '
+            echo "Applied custom KEY_ALIAS for this CI build."
+          fi
+
+      - name: Build signed release APK
+        env:
+          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD || secrets.STORE_PASSWORD }}
+        run: |
+          chmod +x gradlew
+          ./gradlew :app:assembleRelease --no-daemon
+
+          VERSION="${{ needs.check-version.outputs.version }}"
+          APK_SRC="app/build/outputs/apk/release/app-release.apk"
+          APK_OUT="Helium-v${VERSION}.apk"
+
+          if [ ! -f "$APK_SRC" ]; then
+            echo "::error::Expected APK not found at ${APK_SRC}"
+            ls -la app/build/outputs/apk/release/ || true
+            exit 1
+          fi
+
+          cp "$APK_SRC" "$APK_OUT"
+          echo "Built ${APK_OUT} ($(du -h "$APK_OUT" | cut -f1))"
+
+      - name: Remove temporary keystore
+        if: always()
+        run: |
+          rm -f "${RUNNER_TEMP}/helium-release.jks"
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.check-version.outputs.tag }}
+          VERSION: ${{ needs.check-version.outputs.version }}
+          RELEASE_EXISTS: ${{ needs.check-version.outputs.release_exists }}
+        run: |
+          APK_OUT="Helium-v${VERSION}.apk"
+          if [ "$RELEASE_EXISTS" = "true" ]; then
+            gh release upload "$TAG" "$APK_OUT" --repo "${{ github.repository }}" --clobber
+          else
+            gh release create "$TAG" "$APK_OUT" \
+              --repo "${{ github.repository }}" \
+              --title "Helium v${VERSION}" \
+              --generate-notes
+          fi
