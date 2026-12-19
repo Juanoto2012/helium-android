@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Chromium / Helium Light Palette (Default Day) -->
+    <color name="helium_bg">#FFFFFF</color>
+    <color name="helium_surface">#F8F9FA</color>
+    <color name="helium_menu_surface">#FFFFFF</color>
+    <color name="helium_omnibox_bg">#EEF0F3</color>
+    <color name="helium_omnibox_incognito">#282B36</color>
+    <color name="helium_divider">#E0E2E5</color>
+    <color name="helium_border_subtle">#DADCE0</color>
+
+    <!-- Text Colors -->
+    <color name="helium_text_primary">#1F1F1F</color>
+    <color name="helium_text_secondary">#5F6368</color>
+
+    <!-- Brand & Semantic Accents -->
+    <color name="helium_blue">#3450D1</color>
+    <color name="helium_blue_light">#3450D1</color>
+    <color name="helium_on_blue">#FFFFFF</color>
+    <color name="helium_badge_red">#D32F2F</color>
+    <color name="helium_green">#188038</color>
+    <color name="helium_amber">#B06000</color>
+    <color name="helium_http_warn">#D93025</color>
+    <color name="helium_incognito_accent">#8AB4F8</color>
+
+    <!-- Search Widget (Light) -->
+    <color name="helium_widget_bg">#F8F9FA</color>
+    <color name="helium_widget_border">#DADCE0</color>
+    <color name="helium_widget_text">#5F6368</color>
+    <color name="helium_widget_icon">#3C4043</color>
+    <color name="helium_widget_ripple">#1A000000</color>
+</resources>

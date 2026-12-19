@@ -1,0 +1,6 @@
+{
+  "name": "Helium",
+  "description": "Lightweight privacy-first Android WebView browser with Helium Block, !Bangs, and tab hibernation.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

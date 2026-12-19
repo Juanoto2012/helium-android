@@ -1,0 +1,62 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.Helium" parent="Theme.Material3.DayNight.NoActionBar">
+        <!-- Brand & Accents -->
+        <item name="colorPrimary">@color/helium_blue_light</item>
+        <item name="colorOnPrimary">@color/helium_on_blue</item>
+        <item name="colorPrimaryContainer">@color/helium_blue</item>
+        <item name="colorOnPrimaryContainer">#FFFFFF</item>
+        <item name="colorSecondary">@color/helium_blue_light</item>
+        <item name="colorOnSecondary">@color/helium_on_blue</item>
+        <item name="colorSecondaryContainer">@color/helium_omnibox_bg</item>
+        <item name="colorOnSecondaryContainer">@color/helium_text_primary</item>
+        <item name="colorTertiary">@color/helium_green</item>
+        <item name="colorError">@color/helium_badge_red</item>
+
+        <!-- Adaptive Light/Dark Surfaces -->
+        <item name="colorSurface">@color/helium_surface</item>
+        <item name="colorOnSurface">@color/helium_text_primary</item>
+        <item name="colorSurfaceVariant">@color/helium_omnibox_bg</item>
+        <item name="colorOnSurfaceVariant">@color/helium_text_secondary</item>
+        <item name="colorSurfaceContainerLowest">@color/helium_bg</item>
+        <item name="colorSurfaceContainerLow">@color/helium_surface</item>
+        <item name="colorSurfaceContainer">@color/helium_menu_surface</item>
+        <item name="colorSurfaceContainerHigh">@color/helium_omnibox_bg</item>
+        <item name="colorSurfaceContainerHighest">@color/helium_border_subtle</item>
+        <item name="colorOutline">@color/helium_border_subtle</item>
+        <item name="colorOutlineVariant">@color/helium_divider</item>
+
+        <item name="android:windowBackground">@color/helium_surface</item>
+        <item name="android:statusBarColor">@color/helium_surface</item>
+        <item name="android:navigationBarColor">@color/helium_surface</item>
+        <item name="materialSwitchStyle">@style/Widget.Helium.Switch</item>
+        <item name="materialAlertDialogTheme">@style/ThemeOverlay.Helium.Dialog</item>
+        <item name="bottomSheetDialogTheme">@style/ThemeOverlay.Helium.BottomSheet</item>
+    </style>
+
+    <style name="Widget.Helium.Switch" parent="Widget.Material3.CompoundButton.MaterialSwitch">
+        <item name="thumbTint">@color/helium_switch_thumb</item>
+        <item name="trackTint">@color/helium_switch_track</item>
+        <item name="trackDecorationTint">@color/helium_switch_stroke</item>
+        <item name="android:minWidth">52dp</item>
+        <item name="android:minHeight">48dp</item>
+    </style>
+
+    <style name="ThemeOverlay.Helium.Dialog" parent="ThemeOverlay.Material3.MaterialAlertDialog">
+        <item name="android:background">@color/helium_menu_surface</item>
+        <item name="colorSurface">@color/helium_menu_surface</item>
+        <item name="colorSurfaceContainerHigh">@color/helium_menu_surface</item>
+        <item name="colorOnSurface">@color/helium_text_primary</item>
+        <item name="colorOnSurfaceVariant">@color/helium_text_secondary</item>
+        <item name="colorPrimary">@color/helium_blue_light</item>
+        <item name="materialSwitchStyle">@style/Widget.Helium.Switch</item>
+    </style>
+
+    <style name="ThemeOverlay.Helium.BottomSheet" parent="ThemeOverlay.Material3.BottomSheetDialog">
+        <item name="bottomSheetStyle">@style/Widget.Helium.BottomSheet</item>
+    </style>
+
+    <style name="Widget.Helium.BottomSheet" parent="Widget.Material3.BottomSheet.Modal">
+        <item name="backgroundTint">@color/helium_menu_surface</item>
+    </style>
+</resources>

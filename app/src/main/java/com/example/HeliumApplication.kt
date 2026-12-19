@@ -1,0 +1,52 @@
+package com.example
+
+import android.app.Application
+import com.example.adblock.HeliumBlockEngine
+import com.example.data.BrowserDatabase
+import com.example.data.BrowserPreferences
+import com.example.data.FaviconStore
+import com.example.data.SitePermissionManager
+import com.example.downloads.HeliumDownloadManager
+import com.example.services.HeliumServices
+import com.example.tabs.TabManager
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
+
+class HeliumApplication : Application() {
+
+    private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+
+    lateinit var prefs: BrowserPreferences
+        private set
+    lateinit var database: BrowserDatabase
+        private set
+    lateinit var faviconStore: FaviconStore
+        private set
+    lateinit var blockEngine: HeliumBlockEngine
+        private set
+    lateinit var services: HeliumServices
+        private set
+    lateinit var downloadManager: HeliumDownloadManager
+        private set
+    lateinit var sitePermissions: SitePermissionManager
+        private set
+    val tabManager = TabManager()
+
+    override fun onCreate() {
+        super.onCreate()
+        prefs = BrowserPreferences(this)
+        prefs.applyThemeMode()
+        database = BrowserDatabase(this)
+        faviconStore = FaviconStore(this)
+        blockEngine = HeliumBlockEngine(this)
+        services = HeliumServices(this)
+        downloadManager = HeliumDownloadManager(this, database, prefs)
+        sitePermissions = SitePermissionManager(this)
+
+        appScope.launch {
+            blockEngine.ensureInitialized()
+        }
+    }
+}

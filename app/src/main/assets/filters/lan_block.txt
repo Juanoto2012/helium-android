@@ -1,0 +1,8 @@
+! uBlock Origin - Block Outsider Intrusion onto LAN (baseline)
+! Blocks public websites from making requests to private/local IP ranges
+||localhost^$third-party
+||127.0.0.1^$third-party
+||0.0.0.0^$third-party
+||[::1]^$third-party
+||*.local^$third-party
+||*.internal^$third-party

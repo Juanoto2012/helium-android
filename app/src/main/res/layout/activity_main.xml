@@ -1,0 +1,332 @@
+<?xml version="1.0" encoding="utf-8"?>
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@color/helium_surface">
+
+    <LinearLayout
+        android:id="@+id/rootContainer"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:background="@color/helium_surface"
+        android:orientation="vertical">
+
+    <!-- Traditional Chromium Android Top Omnibox Bar -->
+    <LinearLayout
+        android:id="@+id/topToolbar"
+        android:layout_width="match_parent"
+        android:layout_height="56dp"
+        android:background="@color/helium_surface"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:paddingStart="10dp"
+        android:paddingEnd="2dp">
+
+        <!-- Spacious Rounded Pill Omnibox (#2D2D2D, 40dp visual height inside 48dp container) -->
+        <LinearLayout
+            android:id="@+id/omniboxContainer"
+            android:layout_width="0dp"
+            android:layout_height="48dp"
+            android:layout_weight="1"
+            android:background="@drawable/bg_omnibox_pill"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <ImageButton
+                android:id="@+id/btnSecurity"
+                android:layout_width="48dp"
+                android:layout_height="48dp"
+                android:background="?attr/selectableItemBackgroundBorderless"
+                android:contentDescription="@string/cd_security_status"
+                android:padding="15dp"
+                android:scaleType="centerInside"
+                android:src="@drawable/ic_lock"
+                app:tint="@color/helium_text_secondary" />
+
+            <EditText
+                android:id="@+id/etOmnibox"
+                android:layout_width="0dp"
+                android:layout_height="match_parent"
+                android:layout_weight="1"
+                android:background="@android:color/transparent"
+                android:ellipsize="end"
+                android:hint="@string/omnibox_hint"
+                android:imeOptions="actionGo"
+                android:importantForAutofill="no"
+                android:inputType="textUri|textNoSuggestions"
+                android:maxLines="1"
+                android:selectAllOnFocus="true"
+                android:singleLine="true"
+                android:textColor="@color/helium_text_primary"
+                android:textColorHint="@color/helium_text_secondary"
+                android:textSize="15sp" />
+
+            <ImageButton
+                android:id="@+id/btnBookmark"
+                android:layout_width="48dp"
+                android:layout_height="48dp"
+                android:background="?attr/selectableItemBackgroundBorderless"
+                android:contentDescription="@string/cd_bookmark"
+                android:padding="14dp"
+                android:scaleType="centerInside"
+                android:src="@drawable/ic_star_outline"
+                app:tint="@color/helium_text_secondary" />
+
+            <ImageButton
+                android:id="@+id/btnReloadStop"
+                android:layout_width="48dp"
+                android:layout_height="48dp"
+                android:background="?attr/selectableItemBackgroundBorderless"
+                android:contentDescription="@string/cd_reload_stop"
+                android:padding="14dp"
+                android:scaleType="centerInside"
+                android:src="@drawable/ic_refresh"
+                app:tint="@color/helium_text_secondary" />
+        </LinearLayout>
+
+        <!-- Helium Block Shield with Red Live Counter Badge (#D32F2F) -->
+        <FrameLayout
+            android:id="@+id/btnHeliumBlock"
+            android:layout_width="48dp"
+            android:layout_height="48dp"
+            android:background="?attr/selectableItemBackgroundBorderless"
+            android:clickable="true"
+            android:contentDescription="@string/cd_helium_block"
+            android:focusable="true">
+
+            <ImageView
+                android:id="@+id/ivShieldIcon"
+                android:layout_width="22dp"
+                android:layout_height="22dp"
+                android:layout_gravity="center"
+                android:importantForAccessibility="no"
+                android:scaleType="fitCenter"
+                android:src="@drawable/helium_logo" />
+
+            <TextView
+                android:id="@+id/tvBlockBadge"
+                android:layout_width="wrap_content"
+                android:layout_height="15dp"
+                android:layout_gravity="top|end"
+                android:layout_marginTop="7dp"
+                android:layout_marginEnd="5dp"
+                android:background="@drawable/bg_badge_red"
+                android:gravity="center"
+                android:minWidth="15dp"
+                android:paddingStart="4dp"
+                android:paddingEnd="4dp"
+                android:textColor="#FFFFFF"
+                android:textSize="9sp"
+                android:textStyle="bold"
+                android:visibility="gone" />
+        </FrameLayout>
+
+        <!-- Chromium Android Style Tab Switcher -->
+        <FrameLayout
+            android:id="@+id/btnTabSwitcher"
+            android:layout_width="48dp"
+            android:layout_height="48dp"
+            android:background="?attr/selectableItemBackgroundBorderless"
+            android:clickable="true"
+            android:contentDescription="@string/cd_tab_switcher"
+            android:focusable="true">
+
+            <TextView
+                android:id="@+id/tvTabCount"
+                android:layout_width="20dp"
+                android:layout_height="20dp"
+                android:layout_gravity="center"
+                android:background="@drawable/bg_tab_count_box"
+                android:gravity="center"
+                android:text="1"
+                android:textColor="@color/helium_text_primary"
+                android:textSize="11sp"
+                android:textStyle="bold" />
+        </FrameLayout>
+
+        <!-- 3-Dot Menu -->
+        <ImageButton
+            android:id="@+id/btnMenu"
+            android:layout_width="48dp"
+            android:layout_height="48dp"
+            android:background="?attr/selectableItemBackgroundBorderless"
+            android:contentDescription="@string/cd_more_options"
+            android:padding="12dp"
+            android:scaleType="centerInside"
+            android:src="@drawable/ic_more_vert"
+            app:tint="@color/helium_text_primary" />
+    </LinearLayout>
+
+    <!-- Subtle Toolbar Divider + 2dp Progress Bar -->
+    <FrameLayout
+        android:layout_width="match_parent"
+        android:layout_height="2dp"
+        android:background="@color/helium_surface">
+
+        <View
+            android:layout_width="match_parent"
+            android:layout_height="1dp"
+            android:layout_gravity="bottom"
+            android:background="@color/helium_divider" />
+
+        <com.google.android.material.progressindicator.LinearProgressIndicator
+            android:id="@+id/pageProgressBar"
+            android:layout_width="match_parent"
+            android:layout_height="2dp"
+            android:indeterminate="false"
+            android:max="100"
+            android:visibility="gone"
+            app:indicatorColor="@color/helium_blue_light"
+            app:trackColor="@color/helium_surface"
+            app:trackThickness="2dp" />
+    </FrameLayout>
+
+    <!-- Incognito Ephemeral Session Banner -->
+    <LinearLayout
+        android:id="@+id/incognitoStrip"
+        android:layout_width="match_parent"
+        android:layout_height="28dp"
+        android:background="@color/helium_omnibox_incognito"
+        android:gravity="center"
+        android:orientation="horizontal"
+        android:visibility="gone">
+
+        <ImageView
+            android:layout_width="14dp"
+            android:layout_height="14dp"
+            android:importantForAccessibility="no"
+            android:src="@drawable/ic_incognito"
+            app:tint="@color/helium_incognito_accent" />
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="6dp"
+            android:text="@string/incognito_banner"
+            android:textColor="@color/helium_incognito_accent"
+            android:textSize="11sp" />
+    </LinearLayout>
+
+    <!-- Find in Page Bar -->
+    <LinearLayout
+        android:id="@+id/findInPageBar"
+        android:layout_width="match_parent"
+        android:layout_height="48dp"
+        android:background="@color/helium_menu_surface"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:paddingStart="12dp"
+        android:paddingEnd="4dp"
+        android:visibility="gone">
+
+        <EditText
+            android:id="@+id/etFindQuery"
+            android:layout_width="0dp"
+            android:layout_height="match_parent"
+            android:layout_weight="1"
+            android:background="@android:color/transparent"
+            android:hint="Find in page…"
+            android:imeOptions="actionSearch"
+            android:importantForAutofill="no"
+            android:inputType="text"
+            android:maxLines="1"
+            android:textColor="@color/helium_text_primary"
+            android:textColorHint="@color/helium_text_secondary"
+            android:textSize="14sp" />
+
+        <TextView
+            android:id="@+id/tvFindCount"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:paddingHorizontal="6dp"
+            android:text="0/0"
+            android:textColor="@color/helium_text_secondary"
+            android:textSize="12sp" />
+
+        <ImageButton
+            android:id="@+id/btnFindPrev"
+            android:layout_width="48dp"
+            android:layout_height="48dp"
+            android:background="?attr/selectableItemBackgroundBorderless"
+            android:contentDescription="Previous match"
+            android:padding="12dp"
+            android:src="@drawable/ic_arrow_up"
+            app:tint="@color/helium_text_primary" />
+
+        <ImageButton
+            android:id="@+id/btnFindNext"
+            android:layout_width="48dp"
+            android:layout_height="48dp"
+            android:background="?attr/selectableItemBackgroundBorderless"
+            android:contentDescription="Next match"
+            android:padding="12dp"
+            android:src="@drawable/ic_arrow_down"
+            app:tint="@color/helium_text_primary" />
+
+        <ImageButton
+            android:id="@+id/btnFindClose"
+            android:layout_width="48dp"
+            android:layout_height="48dp"
+            android:background="?attr/selectableItemBackgroundBorderless"
+            android:contentDescription="Close find in page"
+            android:padding="12dp"
+            android:src="@drawable/ic_close"
+            app:tint="@color/helium_text_primary" />
+    </LinearLayout>
+
+    <!-- Main Web / New Tab Content Area -->
+    <FrameLayout
+        android:id="@+id/contentContainer"
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_weight="1"
+        android:background="@color/helium_bg">
+
+        <FrameLayout
+            android:id="@+id/webViewSlot"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent" />
+
+        <include
+            android:id="@+id/newTabHomeInclude"
+            layout="@layout/layout_new_tab_home"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent" />
+
+        <!-- Chrome-style Live Search Suggestions Overlay -->
+        <com.google.android.material.card.MaterialCardView
+            android:id="@+id/suggestionsCard"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginHorizontal="10dp"
+            android:layout_marginTop="4dp"
+            android:visibility="gone"
+            app:cardBackgroundColor="@color/helium_menu_surface"
+            app:cardCornerRadius="16dp"
+            app:cardElevation="8dp"
+            app:strokeColor="@color/helium_divider"
+            app:strokeWidth="1dp">
+
+            <androidx.recyclerview.widget.RecyclerView
+                android:id="@+id/rvSuggestions"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:clipToPadding="false"
+                android:nestedScrollingEnabled="true"
+                android:overScrollMode="never"
+                android:paddingVertical="4dp" />
+        </com.google.android.material.card.MaterialCardView>
+    </FrameLayout>
+
+    </LinearLayout>
+
+    <!-- Fullscreen Video Overlay (YouTube / HTML5) -->
+    <FrameLayout
+        android:id="@+id/fullscreenContainer"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:background="#000000"
+        android:visibility="gone" />
+
+</FrameLayout>

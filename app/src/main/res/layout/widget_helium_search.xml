@@ -1,0 +1,65 @@
+<?xml version="1.0" encoding="utf-8"?>
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/widget_root"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:paddingHorizontal="6dp"
+    android:paddingVertical="4dp">
+
+    <LinearLayout
+        android:id="@+id/widget_search_bar"
+        android:layout_width="match_parent"
+        android:layout_height="52dp"
+        android:layout_gravity="center_vertical"
+        android:background="@drawable/bg_widget_search_pill"
+        android:contentDescription="@string/cd_widget_search"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:paddingStart="12dp"
+        android:paddingEnd="4dp">
+
+        <ImageView
+            android:id="@+id/widget_logo"
+            android:layout_width="28dp"
+            android:layout_height="28dp"
+            android:contentDescription="@string/cd_helium_logo"
+            android:src="@drawable/helium_logo" />
+
+        <TextView
+            android:id="@+id/widget_search_hint"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="12dp"
+            android:layout_marginEnd="4dp"
+            android:layout_weight="1"
+            android:ellipsize="end"
+            android:maxLines="1"
+            android:text="@string/widget_search_hint"
+            android:textColor="@color/helium_widget_text"
+            android:textSize="15sp" />
+
+        <ImageButton
+            android:id="@+id/widget_voice_button"
+            android:layout_width="48dp"
+            android:layout_height="48dp"
+            android:background="@drawable/bg_widget_action_ripple"
+            android:contentDescription="@string/cd_widget_voice_search"
+            android:padding="13dp"
+            android:scaleType="fitCenter"
+            android:src="@drawable/ic_mic"
+            android:tint="@color/helium_widget_icon" />
+
+        <ImageButton
+            android:id="@+id/widget_incognito_button"
+            android:layout_width="48dp"
+            android:layout_height="48dp"
+            android:background="@drawable/bg_widget_action_ripple"
+            android:contentDescription="@string/cd_widget_incognito"
+            android:padding="12dp"
+            android:scaleType="fitCenter"
+            android:src="@drawable/ic_incognito"
+            android:tint="@color/helium_widget_icon" />
+
+    </LinearLayout>
+
+</FrameLayout>

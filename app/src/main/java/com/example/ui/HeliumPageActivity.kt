@@ -1,0 +1,1014 @@
+package com.example.ui
+
+import android.app.Activity
+import android.app.DownloadManager
+import android.content.Intent
+import android.content.res.Configuration
+import android.net.Uri
+import android.os.Bundle
+import android.provider.DocumentsContract
+import android.text.Editable
+import android.text.TextWatcher
+import android.text.format.DateFormat
+import android.view.View
+import android.widget.EditText
+import android.widget.LinearLayout
+import android.widget.Toast
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AppCompatActivity
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
+import androidx.recyclerview.widget.LinearLayoutManager
+import com.example.BuildConfig
+import com.example.HeliumApplication
+import com.example.R
+import com.example.adblock.FilterListCatalog
+import com.example.data.AppThemeMode
+import com.example.data.DownloadEntry
+import com.example.data.PermissionDecision
+import com.example.data.SiteDataManager
+import com.example.databinding.ActivityHeliumPageBinding
+import com.example.services.GitHubUpdateChecker
+import com.example.services.SearchEngine
+import com.example.userscripts.UserscriptManager
+import com.example.widget.HeliumSearchWidgetProvider
+import com.google.android.material.dialog.MaterialAlertDialogBuilder
+import kotlinx.coroutines.launch
+import java.util.Date
+
+class HeliumPageActivity : AppCompatActivity() {
+
+    private lateinit var binding: ActivityHeliumPageBinding
+    private lateinit var app: HeliumApplication
+    private var pageType: String = PAGE_SETTINGS
+    private var onDownloadFolderSelected: ((String) -> Unit)? = null
+    private var onUserscriptImported: (() -> Unit)? = null
+
+    private val folderPickerLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenDocumentTree()
+    ) { treeUri ->
+        if (treeUri != null) {
+            val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+            runCatching { contentResolver.takePersistableUriPermission(treeUri, flags) }
+            val label = formatTreeUriLabel(treeUri)
+            app.prefs.downloadTreeUri = treeUri.toString()
+            app.prefs.downloadFolderLabel = label
+            onDownloadFolderSelected?.invoke(label)
+            Toast.makeText(this, "Download folder set to: $label", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private val scriptFileLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            runCatching {
+                val raw = contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
+                    ?: ""
+                if (raw.isBlank()) {
+                    Toast.makeText(this, "Selected script file is empty", Toast.LENGTH_SHORT).show()
+                    return@runCatching
+                }
+                val parsed = UserscriptManager.parseMetadata(raw, uri.lastPathSegment.orEmpty())
+                app.database.addUserscript(
+                    name = parsed.name,
+                    matchPattern = parsed.matchPatterns.joinToString("\n"),
+                    code = parsed.code,
+                    version = parsed.version,
+                    description = parsed.description,
+                    runAt = parsed.runAt,
+                    sourceUrl = parsed.sourceUrl
+                )
+                onUserscriptImported?.invoke()
+                Toast.makeText(this, "Imported '${parsed.name}' v${parsed.version}", Toast.LENGTH_SHORT).show()
+            }.onFailure {
+                Toast.makeText(this, "Failed to read script: ${it.message}", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        app = application as HeliumApplication
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+
+        binding = ActivityHeliumPageBinding.inflate(layoutInflater)
+        setContentView(binding.root)
+
+        val isNight = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
+            Configuration.UI_MODE_NIGHT_YES
+        WindowCompat.getInsetsController(window, window.decorView).apply {
+            isAppearanceLightStatusBars = !isNight
+            isAppearanceLightNavigationBars = !isNight
+        }
+
+        ViewCompat.setOnApplyWindowInsetsListener(binding.pageRoot) { view, insets ->
+            val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.ime())
+            view.setPadding(bars.left, bars.top, bars.right, bars.bottom)
+            insets
+        }
+
+        pageType = intent.getStringExtra(EXTRA_PAGE_TYPE) ?: PAGE_SETTINGS
+        binding.btnPageBack.setOnClickListener { finish() }
+
+        when (pageType) {
+            PAGE_SETTINGS -> renderSettingsPage()
+            PAGE_HISTORY -> renderHistoryPage()
+            PAGE_DOWNLOADS -> renderDownloadsPage()
+            PAGE_BOOKMARKS -> renderBookmarksPage()
+            PAGE_SITE_COOKIES -> renderSiteCookiesPage()
+            PAGE_SITE_PERMISSIONS -> renderSitePermissionsPage()
+            PAGE_USERSCRIPTS -> renderUserscriptsPage()
+            PAGE_FILTER_LISTS -> renderFilterListsPage()
+            PAGE_BANGS -> renderBangsPage()
+            else -> renderSettingsPage()
+        }
+    }
+
+    private fun formatTreeUriLabel(treeUri: Uri): String {
+        val docId = runCatching { DocumentsContract.getTreeDocumentId(treeUri) }.getOrNull() ?: return "Custom folder"
+        val clean = docId.substringAfter(':', docId).trim('/')
+        return clean.ifBlank { "Custom folder" }
+    }
+
+    private fun openPage(type: String) {
+        startActivity(Intent(this, HeliumPageActivity::class.java).putExtra(EXTRA_PAGE_TYPE, type))
+    }
+
+    private fun returnUrlAndClose(url: String) {
+        setResult(Activity.RESULT_OK, Intent().putExtra(EXTRA_OPEN_URL, url))
+        finish()
+    }
+
+    private fun renderSettingsPage() {
+        binding.tvPageTitle.text = "Settings"
+        binding.pageListContainer.visibility = View.GONE
+        binding.pageSearchContainer.visibility = View.GONE
+        binding.settingsContentInclude.root.visibility = View.VISIBLE
+
+        val s = binding.settingsContentInclude
+        s.tvSettingsSearchEngineValue.text = app.services.defaultSearchEngine.displayName
+        s.tvSettingsThemeValue.text = app.prefs.themeMode.label
+        s.tvPageFilterSummary.text = app.blockEngine.getRuleCountSummary()
+
+        s.switchPageGlobalBlock.isChecked = app.blockEngine.globalEnabled
+        s.switchPageLanBlock.isChecked = app.blockEngine.lanProtectionEnabled
+        s.switchPageCosmetic.isChecked = app.blockEngine.cosmeticFilteringEnabled
+        s.switchPageStripParams.isChecked = app.services.stripTrackingEnabled
+        s.switchPageBangs.isChecked = app.services.bangsEnabled
+        s.switchPageJavaScript.isChecked = app.prefs.javascriptEnabled
+
+        s.rowSettingsSearchEngine.setOnClickListener {
+            val engines = SearchEngine.entries
+            val names = engines.map { it.displayName }.toTypedArray()
+            val idx = engines.indexOf(app.services.defaultSearchEngine).coerceAtLeast(0)
+            MaterialAlertDialogBuilder(this)
+                .setTitle("Search engine")
+                .setSingleChoiceItems(names, idx) { dlg, which ->
+                    app.services.defaultSearchEngine = engines[which]
+                    s.tvSettingsSearchEngineValue.text = engines[which].displayName
+                    dlg.dismiss()
+                }
+                .show()
+        }
+
+        s.rowSettingsSiteCookies.setOnClickListener { openPage(PAGE_SITE_COOKIES) }
+        s.rowSettingsFilterLists.setOnClickListener { openPage(PAGE_FILTER_LISTS) }
+        s.rowSettingsManageBangs.setOnClickListener { openPage(PAGE_BANGS) }
+
+        s.rowSettingsDeleteData.setOnClickListener {
+            HeliumSettingsDialogs.showDeleteBrowsingDataDialog(this, app) {}
+        }
+
+        s.switchPageGlobalBlock.setOnCheckedChangeListener { _, checked ->
+            app.blockEngine.globalEnabled = checked
+        }
+        s.switchPageLanBlock.setOnCheckedChangeListener { _, checked ->
+            app.blockEngine.lanProtectionEnabled = checked
+        }
+        s.switchPageCosmetic.setOnCheckedChangeListener { _, checked ->
+            app.blockEngine.cosmeticFilteringEnabled = checked
+        }
+        s.switchPageStripParams.setOnCheckedChangeListener { _, checked ->
+            app.services.stripTrackingEnabled = checked
+        }
+        s.switchPageBangs.setOnCheckedChangeListener { _, checked ->
+            app.services.bangsEnabled = checked
+        }
+
+        s.rowSettingsTheme.setOnClickListener {
+            val modes = AppThemeMode.entries
+            val labels = modes.map { it.label }.toTypedArray()
+            val idx = modes.indexOf(app.prefs.themeMode).coerceAtLeast(0)
+            MaterialAlertDialogBuilder(this)
+                .setTitle("Theme")
+                .setSingleChoiceItems(labels, idx) { dlg, which ->
+                    app.prefs.themeMode = modes[which]
+                    s.tvSettingsThemeValue.text = modes[which].label
+                    dlg.dismiss()
+                    app.prefs.applyThemeMode()
+                }
+                .show()
+        }
+
+        s.switchPageJavaScript.setOnCheckedChangeListener { _, checked ->
+            app.prefs.javascriptEnabled = checked
+        }
+        s.rowSettingsSearchWidget.setOnClickListener {
+            val pinned = HeliumSearchWidgetProvider.requestPinWidget(this)
+            if (!pinned) {
+                Toast.makeText(
+                    this,
+                    "Add \"Helium Search\" from your home screen widgets menu",
+                    Toast.LENGTH_LONG
+                ).show()
+            }
+        }
+        s.tvSettingsDownloadLocation.text = app.prefs.downloadFolderLabel
+        s.tvSettingsUpdateStatus.text = "Juanoto2012/helium-android • Current v${BuildConfig.VERSION_NAME}"
+        onDownloadFolderSelected = { label ->
+            s.tvSettingsDownloadLocation.text = label
+        }
+
+        s.rowSettingsDownloadLocation.setOnClickListener {
+            val options = arrayOf("Choose custom folder", "Reset to Downloads (Default)")
+            MaterialAlertDialogBuilder(this)
+                .setTitle("Download location")
+                .setItems(options) { _, which ->
+                    when (which) {
+                        0 -> folderPickerLauncher.launch(null)
+                        1 -> {
+                            app.prefs.downloadTreeUri = null
+                            app.prefs.downloadFolderLabel = "Downloads (Default)"
+                            s.tvSettingsDownloadLocation.text = app.prefs.downloadFolderLabel
+                            Toast.makeText(this, "Reset to default Downloads folder", Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                }
+                .show()
+        }
+
+        s.rowSettingsSitePermissions.setOnClickListener {
+            openPage(PAGE_SITE_PERMISSIONS)
+        }
+
+        s.rowSettingsGitHub.setOnClickListener {
+            returnUrlAndClose(GitHubUpdateChecker.GITHUB_PROFILE_URL)
+        }
+
+        s.rowSettingsCheckUpdates.setOnClickListener {
+            HeliumPanels.showUpdateCheckDialog(
+                activity = this,
+                onOpenUrl = { url -> returnUrlAndClose(url) },
+                onDownloadApk = { apkUrl ->
+                    app.downloadManager.enqueue(
+                        url = apkUrl,
+                        mimeType = "application/vnd.android.package-archive"
+                    )
+                    Toast.makeText(this, "Downloading update to ${app.prefs.downloadFolderLabel}…", Toast.LENGTH_SHORT).show()
+                    openPage(PAGE_DOWNLOADS)
+                },
+                onStatusChanged = { statusText ->
+                    s.tvSettingsUpdateStatus.text = statusText
+                }
+            )
+        }
+
+        s.rowSettingsWizard.setOnClickListener {
+            startActivity(Intent(this, SetupWizardActivity::class.java))
+        }
+    }
+
+    private fun renderHistoryPage() {
+        binding.tvPageTitle.text = "History"
+        binding.pageSearchContainer.visibility = View.VISIBLE
+        binding.etPageSearch.hint = "Search history"
+        binding.btnPageHeaderAction.visibility = View.VISIBLE
+        binding.btnPageHeaderAction.text = "Clear data"
+
+        var allEntries = app.database.getHistory()
+        lateinit var adapter: HeliumPanelAdapter
+
+        fun filterRows(query: String): List<PanelRowItem> {
+            val q = query.trim().lowercase()
+            return allEntries
+                .filter { q.isEmpty() || it.title.lowercase().contains(q) || it.url.lowercase().contains(q) }
+                .map {
+                    val time = DateFormat.format("MMM dd, HH:mm", Date(it.visitedAt))
+                    PanelRowItem(
+                        id = it.id.toString(),
+                        title = it.title,
+                        subtitle = "$time • ${it.url}",
+                        secondaryIconRes = R.drawable.ic_close,
+                        secondaryContentDesc = "Remove history item"
+                    )
+                }
+        }
+
+        adapter = HeliumPanelAdapter(
+            items = filterRows("").toMutableList(),
+            onClick = { row ->
+                val url = allEntries.firstOrNull { it.id.toString() == row.id }?.url ?: return@HeliumPanelAdapter
+                returnUrlAndClose(url)
+            },
+            onSecondaryClick = { row ->
+                app.database.deleteHistoryItem(row.id.toLong())
+                allEntries = app.database.getHistory()
+                adapter.replaceItems(filterRows(binding.etPageSearch.text.toString()))
+                binding.tvPageEmpty.visibility = if (adapter.itemCount == 0) View.VISIBLE else View.GONE
+            }
+        )
+
+        binding.rvPageList.layoutManager = LinearLayoutManager(this)
+        binding.rvPageList.adapter = adapter
+        binding.tvPageEmpty.text = "Your browsing history will appear here."
+        binding.tvPageEmpty.visibility = if (adapter.itemCount == 0) View.VISIBLE else View.GONE
+
+        binding.btnPageSearchClear.setOnClickListener {
+            binding.etPageSearch.setText("")
+        }
+        binding.etPageSearch.addTextChangedListener(simpleWatcher { q ->
+            binding.btnPageSearchClear.visibility = if (q.isEmpty()) View.GONE else View.VISIBLE
+            adapter.replaceItems(filterRows(q))
+            binding.tvPageEmpty.visibility = if (adapter.itemCount == 0) View.VISIBLE else View.GONE
+        })
+
+        binding.btnPageHeaderAction.setOnClickListener {
+            HeliumSettingsDialogs.showDeleteBrowsingDataDialog(this, app) {
+                allEntries = app.database.getHistory()
+                adapter.replaceItems(filterRows(binding.etPageSearch.text.toString()))
+                binding.tvPageEmpty.visibility = if (adapter.itemCount == 0) View.VISIBLE else View.GONE
+            }
+        }
+    }
+
+    private fun renderDownloadsPage() {
+        binding.tvPageTitle.text = "Downloads"
+        binding.btnPageHeaderAction.visibility = View.VISIBLE
+        binding.btnPageHeaderAction.text = "Options"
+
+        val adapter = DownloadsAdapter(
+            onItemClick = { entry ->
+                when (entry.status) {
+                    DownloadEntry.STATUS_COMPLETED -> {
+                        val openIntent = app.downloadManager.buildOpenIntent(entry)
+                        if (openIntent != null) {
+                            runCatching { startActivity(openIntent) }
+                                .onFailure {
+                                    Toast.makeText(this, "No app available to open this file", Toast.LENGTH_SHORT).show()
+                                }
+                        } else {
+                            runCatching { startActivity(Intent(DownloadManager.ACTION_VIEW_DOWNLOADS)) }
+                        }
+                    }
+                    DownloadEntry.STATUS_DOWNLOADING -> {
+                        Toast.makeText(this, "Download in progress…", Toast.LENGTH_SHORT).show()
+                    }
+                    else -> {
+                        app.downloadManager.retry(entry)
+                        Toast.makeText(this, "Retrying ${entry.fileName}…", Toast.LENGTH_SHORT).show()
+                    }
+                }
+            },
+            onActionClick = { entry ->
+                when (entry.status) {
+                    DownloadEntry.STATUS_DOWNLOADING -> {
+                        app.downloadManager.cancel(entry.id)
+                    }
+                    DownloadEntry.STATUS_FAILED, DownloadEntry.STATUS_CANCELLED -> {
+                        app.downloadManager.retry(entry)
+                    }
+                    else -> {
+                        val openIntent = app.downloadManager.buildOpenIntent(entry)
+                        if (openIntent != null) {
+                            runCatching { startActivity(openIntent) }
+                                .onFailure {
+                                    Toast.makeText(this, "No app available to open this file", Toast.LENGTH_SHORT).show()
+                                }
+                        } else {
+                            runCatching { startActivity(Intent(DownloadManager.ACTION_VIEW_DOWNLOADS)) }
+                        }
+                    }
+                }
+            },
+            onDeleteClick = { entry ->
+                app.downloadManager.delete(entry.id)
+            }
+        )
+
+        binding.rvPageList.layoutManager = LinearLayoutManager(this)
+        binding.rvPageList.adapter = adapter
+        binding.tvPageEmpty.text = "Files you download appear here.\nFolder: ${app.prefs.downloadFolderLabel}"
+
+        app.downloadManager.refresh()
+        lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.STARTED) {
+                app.downloadManager.downloads.collect { list ->
+                    adapter.submitList(list)
+                    binding.tvPageEmpty.visibility = if (list.isEmpty()) View.VISIBLE else View.GONE
+                }
+            }
+        }
+
+        binding.btnPageHeaderAction.setOnClickListener {
+            val options = arrayOf(
+                "Choose folder (${app.prefs.downloadFolderLabel})",
+                "Reset folder to Downloads (Default)",
+                "Open system Downloads",
+                "Clear download list"
+            )
+            MaterialAlertDialogBuilder(this)
+                .setTitle("Downloads")
+                .setItems(options) { _, which ->
+                    when (which) {
+                        0 -> {
+                            onDownloadFolderSelected = { label ->
+                                binding.tvPageEmpty.text = "Files you download appear here.\nFolder: $label"
+                            }
+                            folderPickerLauncher.launch(null)
+                        }
+                        1 -> {
+                            app.prefs.downloadTreeUri = null
+                            app.prefs.downloadFolderLabel = "Downloads (Default)"
+                            binding.tvPageEmpty.text = "Files you download appear here.\nFolder: ${app.prefs.downloadFolderLabel}"
+                            Toast.makeText(this, "Reset to default Downloads folder", Toast.LENGTH_SHORT).show()
+                        }
+                        2 -> {
+                            runCatching { startActivity(Intent(DownloadManager.ACTION_VIEW_DOWNLOADS)) }
+                                .onFailure { Toast.makeText(this, "Downloads app unavailable", Toast.LENGTH_SHORT).show() }
+                        }
+                        3 -> {
+                            app.downloadManager.clearAll()
+                        }
+                    }
+                }
+                .show()
+        }
+    }
+
+    private fun renderBookmarksPage() {
+        binding.tvPageTitle.text = "Bookmarks"
+        binding.pageSearchContainer.visibility = View.VISIBLE
+        binding.etPageSearch.hint = "Search bookmarks"
+
+        var allEntries = app.database.getBookmarks()
+        lateinit var adapter: HeliumPanelAdapter
+
+        fun filterRows(query: String): List<PanelRowItem> {
+            val q = query.trim().lowercase()
+            return allEntries
+                .filter { q.isEmpty() || it.title.lowercase().contains(q) || it.url.lowercase().contains(q) }
+                .map {
+                    PanelRowItem(
+                        id = it.id.toString(),
+                        title = it.title,
+                        subtitle = it.url,
+                        secondaryIconRes = R.drawable.ic_delete,
+                        secondaryContentDesc = "Delete bookmark"
+                    )
+                }
+        }
+
+        adapter = HeliumPanelAdapter(
+            items = filterRows("").toMutableList(),
+            onClick = { row ->
+                val url = allEntries.firstOrNull { it.id.toString() == row.id }?.url ?: return@HeliumPanelAdapter
+                returnUrlAndClose(url)
+            },
+            onSecondaryClick = { row ->
+                app.database.deleteBookmark(row.id.toLong())
+                allEntries = app.database.getBookmarks()
+                adapter.replaceItems(filterRows(binding.etPageSearch.text.toString()))
+                binding.tvPageEmpty.visibility = if (adapter.itemCount == 0) View.VISIBLE else View.GONE
+            }
+        )
+        binding.rvPageList.layoutManager = LinearLayoutManager(this)
+        binding.rvPageList.adapter = adapter
+        binding.tvPageEmpty.text = "No bookmarks saved yet."
+        binding.tvPageEmpty.visibility = if (adapter.itemCount == 0) View.VISIBLE else View.GONE
+
+        binding.btnPageSearchClear.setOnClickListener {
+            binding.etPageSearch.setText("")
+        }
+        binding.etPageSearch.addTextChangedListener(simpleWatcher { q ->
+            binding.btnPageSearchClear.visibility = if (q.isEmpty()) View.GONE else View.VISIBLE
+            adapter.replaceItems(filterRows(q))
+            binding.tvPageEmpty.visibility = if (adapter.itemCount == 0) View.VISIBLE else View.GONE
+        })
+    }
+
+    private fun renderSiteCookiesPage() {
+        binding.tvPageTitle.text = "Site cookies & storage"
+        binding.pageSearchContainer.visibility = View.VISIBLE
+        binding.etPageSearch.hint = "Search site domain"
+        binding.btnPageHeaderAction.visibility = View.VISIBLE
+        binding.btnPageHeaderAction.text = "+ Domain"
+
+        var allSites = SiteDataManager.getKnownSitesWithCookies(app.database)
+        lateinit var adapter: HeliumPanelAdapter
+
+        fun filterRows(query: String): List<PanelRowItem> {
+            val q = query.trim().lowercase()
+            return allSites
+                .filter { q.isEmpty() || it.host.contains(q) }
+                .map { site ->
+                    val count = site.cookieNames.size
+                    val preview = if (count == 0) {
+                        "0 active cookies • Tap trash to clear site storage"
+                    } else {
+                        "$count cookies (${site.cookieNames.take(3).joinToString(", ")})"
+                    }
+                    PanelRowItem(
+                        id = site.host,
+                        title = site.host,
+                        subtitle = preview,
+                        secondaryIconRes = R.drawable.ic_delete,
+                        secondaryContentDesc = "Delete cookies for ${site.host}"
+                    )
+                }
+        }
+
+        fun refreshSiteList() {
+            allSites = SiteDataManager.getKnownSitesWithCookies(app.database)
+            adapter.replaceItems(filterRows(binding.etPageSearch.text.toString()))
+            binding.tvPageEmpty.visibility = if (adapter.itemCount == 0) View.VISIBLE else View.GONE
+        }
+
+        adapter = HeliumPanelAdapter(
+            items = filterRows("").toMutableList(),
+            onClick = { row ->
+                val info = allSites.firstOrNull { it.host == row.id }
+                val names = info?.cookieNames?.joinToString("\n• ") ?: ""
+                val msg = if (names.isEmpty()) "No active HTTP cookies detected for ${row.id}."
+                else "Stored cookies:\n• $names"
+                MaterialAlertDialogBuilder(this)
+                    .setTitle(row.id)
+                    .setMessage(msg)
+                    .setPositiveButton("Delete Site Cookies") { _, _ ->
+                        val cleared = SiteDataManager.clearSiteCookiesAndStorage(row.id)
+                        refreshSiteList()
+                        Toast.makeText(this, "Cleared $cleared cookies for ${row.id}", Toast.LENGTH_SHORT).show()
+                    }
+                    .setNegativeButton("Close", null)
+                    .show()
+            },
+            onSecondaryClick = { row ->
+                val cleared = SiteDataManager.clearSiteCookiesAndStorage(row.id)
+                refreshSiteList()
+                Toast.makeText(this, "Cleared $cleared cookies for ${row.id}", Toast.LENGTH_SHORT).show()
+            }
+        )
+
+        binding.rvPageList.layoutManager = LinearLayoutManager(this)
+        binding.rvPageList.adapter = adapter
+        binding.tvPageEmpty.text = "Visit websites to manage their cookies individually, or tap + Domain."
+        binding.tvPageEmpty.visibility = if (adapter.itemCount == 0) View.VISIBLE else View.GONE
+
+        binding.btnPageSearchClear.setOnClickListener {
+            binding.etPageSearch.setText("")
+        }
+        binding.etPageSearch.addTextChangedListener(simpleWatcher { q ->
+            binding.btnPageSearchClear.visibility = if (q.isEmpty()) View.GONE else View.VISIBLE
+            adapter.replaceItems(filterRows(q))
+            binding.tvPageEmpty.visibility = if (adapter.itemCount == 0) View.VISIBLE else View.GONE
+        })
+
+        binding.btnPageHeaderAction.setOnClickListener {
+            val container = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                val p = (20 * resources.displayMetrics.density).toInt()
+                setPadding(p, p / 2, p, 0)
+            }
+            val input = EditText(this).apply {
+                hint = "e.g. youtube.com or reddit.com"
+                setTextColor(getColor(R.color.helium_text_primary))
+                setHintTextColor(getColor(R.color.helium_text_secondary))
+            }
+            container.addView(input)
+            MaterialAlertDialogBuilder(this)
+                .setTitle("Clear cookies for domain")
+                .setView(container)
+                .setPositiveButton("Clear") { _, _ ->
+                    val host = input.text.toString().trim()
+                    if (host.isNotEmpty()) {
+                        val cleared = SiteDataManager.clearSiteCookiesAndStorage(host)
+                        refreshSiteList()
+                        Toast.makeText(this, "Cleared $cleared cookies for $host", Toast.LENGTH_SHORT).show()
+                    }
+                }
+                .setNegativeButton("Cancel", null)
+                .show()
+        }
+    }
+
+    private fun renderSitePermissionsPage() {
+        binding.tvPageTitle.text = "Site permissions"
+        binding.btnPageHeaderAction.visibility = View.VISIBLE
+        binding.btnPageHeaderAction.text = "Reset all"
+
+        lateinit var adapter: HeliumPanelAdapter
+        fun loadRows(): List<PanelRowItem> = app.sitePermissions.getAllRecords().map { rec ->
+            PanelRowItem(
+                id = "${rec.origin}|${rec.type.id}",
+                title = rec.origin,
+                subtitle = "${rec.type.label} • ${rec.decision.label}",
+                secondaryIconRes = R.drawable.ic_delete,
+                secondaryContentDesc = "Reset ${rec.type.label} for ${rec.origin}"
+            )
+        }
+
+        fun refreshList() {
+            adapter.replaceItems(loadRows())
+            binding.tvPageEmpty.visibility = if (adapter.itemCount == 0) View.VISIBLE else View.GONE
+        }
+
+        adapter = HeliumPanelAdapter(
+            items = loadRows().toMutableList(),
+            onClick = { row ->
+                val parts = row.id.split('|')
+                if (parts.size != 2) return@HeliumPanelAdapter
+                val origin = parts[0]
+                val type = com.example.data.SitePermissionType.fromId(parts[1]) ?: return@HeliumPanelAdapter
+                val decisions = arrayOf(PermissionDecision.ALLOW, PermissionDecision.DENY, PermissionDecision.ASK)
+                val labels = arrayOf("Allow", "Block", "Ask (Reset)")
+                val current = app.sitePermissions.getDecision(origin, type)
+                val idx = decisions.indexOf(current).coerceAtLeast(0)
+                MaterialAlertDialogBuilder(this)
+                    .setTitle("$origin • ${type.label}")
+                    .setSingleChoiceItems(labels, idx) { dlg, which ->
+                        app.sitePermissions.setDecision(origin, type, decisions[which])
+                        refreshList()
+                        dlg.dismiss()
+                    }
+                    .show()
+            },
+            onSecondaryClick = { row ->
+                val parts = row.id.split('|')
+                if (parts.size == 2) {
+                    val type = com.example.data.SitePermissionType.fromId(parts[1])
+                    if (type != null) {
+                        app.sitePermissions.setDecision(parts[0], type, PermissionDecision.ASK)
+                    }
+                }
+                refreshList()
+            }
+        )
+
+        binding.rvPageList.layoutManager = LinearLayoutManager(this)
+        binding.rvPageList.adapter = adapter
+        binding.tvPageEmpty.text = "No site permissions granted or blocked yet.\nPermissions appear here when websites request camera, mic, location, or DRM."
+        binding.tvPageEmpty.visibility = if (adapter.itemCount == 0) View.VISIBLE else View.GONE
+
+        binding.btnPageHeaderAction.setOnClickListener {
+            MaterialAlertDialogBuilder(this)
+                .setTitle("Reset all site permissions?")
+                .setMessage("Websites will ask again before accessing camera, microphone, location, or DRM.")
+                .setPositiveButton("Reset") { _, _ ->
+                    app.sitePermissions.clearAll()
+                    refreshList()
+                }
+                .setNegativeButton("Cancel", null)
+                .show()
+        }
+    }
+
+    private fun renderUserscriptsPage() {
+        binding.tvPageTitle.text = "Userscripts"
+        binding.btnPageHeaderAction.visibility = View.VISIBLE
+        binding.btnPageHeaderAction.text = "+ Add"
+
+        lateinit var adapter: HeliumPanelAdapter
+        fun loadRows(): List<PanelRowItem> = app.database.getUserscripts().map {
+            val desc = it.description.takeIf { d -> d.isNotBlank() }?.let { d -> " • $d" }.orEmpty()
+            PanelRowItem(
+                id = it.id.toString(),
+                title = "${it.name} (v${it.version})",
+                subtitle = "Match: ${it.matchPattern.replace("\n", ", ")}$desc",
+                hasSwitch = true,
+                isChecked = it.enabled,
+                secondaryIconRes = R.drawable.ic_delete,
+                secondaryContentDesc = "Delete userscript"
+            )
+        }
+
+        fun refreshScripts() {
+            adapter.replaceItems(loadRows())
+            binding.tvPageEmpty.visibility = if (adapter.itemCount == 0) View.VISIBLE else View.GONE
+        }
+
+        onUserscriptImported = { refreshScripts() }
+
+        adapter = HeliumPanelAdapter(
+            items = loadRows().toMutableList(),
+            onClick = { row ->
+                val script = app.database.getUserscripts().firstOrNull { it.id.toString() == row.id }
+                    ?: return@HeliumPanelAdapter
+                val info = buildString {
+                    appendLine("Version: ${script.version}")
+                    appendLine("Run at: ${script.runAt}")
+                    appendLine("Match: ${script.matchPattern.replace("\n", ", ")}")
+                    if (script.sourceUrl.isNotBlank()) appendLine("Source: ${script.sourceUrl}")
+                    if (script.description.isNotBlank()) {
+                        appendLine()
+                        append(script.description)
+                    }
+                }
+                MaterialAlertDialogBuilder(this)
+                    .setTitle(script.name)
+                    .setMessage(info)
+                    .setPositiveButton("Close", null)
+                    .show()
+            },
+            onToggle = { row, checked -> app.database.setUserscriptEnabled(row.id.toLong(), checked) },
+            onSecondaryClick = { row ->
+                app.database.deleteUserscript(row.id.toLong())
+                adapter.removeById(row.id)
+                binding.tvPageEmpty.visibility = if (adapter.itemCount == 0) View.VISIBLE else View.GONE
+            }
+        )
+        binding.rvPageList.layoutManager = LinearLayoutManager(this)
+        binding.rvPageList.adapter = adapter
+        binding.tvPageEmpty.text = "No userscripts added.\nInstall Greasemonkey / GreasyFork .user.js scripts with + Add."
+        binding.tvPageEmpty.visibility = if (adapter.itemCount == 0) View.VISIBLE else View.GONE
+
+        binding.btnPageHeaderAction.setOnClickListener {
+            val options = arrayOf(
+                "Browse GreasyFork",
+                "Install from URL (.user.js)",
+                "Import local .js / .user.js file",
+                "Write manual userscript"
+            )
+            MaterialAlertDialogBuilder(this)
+                .setTitle("Add Userscript")
+                .setItems(options) { _, which ->
+                    when (which) {
+                        0 -> returnUrlAndClose("https://greasyfork.org")
+                        1 -> showInstallScriptFromUrlDialog { refreshScripts() }
+                        2 -> scriptFileLauncher.launch(arrayOf("text/javascript", "application/javascript", "text/plain", "*/*"))
+                        3 -> showManualUserscriptDialog { refreshScripts() }
+                    }
+                }
+                .show()
+        }
+    }
+
+    private fun showInstallScriptFromUrlDialog(onInstalled: () -> Unit) {
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            val p = (20 * resources.displayMetrics.density).toInt()
+            setPadding(p, p / 2, p, 0)
+        }
+        val etUrl = EditText(this).apply {
+            hint = "https://greasyfork.org/scripts/.../script.user.js"
+            setTextColor(getColor(R.color.helium_text_primary))
+            setHintTextColor(getColor(R.color.helium_text_secondary))
+        }
+        container.addView(etUrl)
+        MaterialAlertDialogBuilder(this)
+            .setTitle("Install from URL")
+            .setView(container)
+            .setPositiveButton("Install") { _, _ ->
+                val url = etUrl.text.toString().trim()
+                if (url.isNotEmpty()) {
+                    lifecycleScope.launch {
+                        Toast.makeText(this@HeliumPageActivity, "Downloading userscript…", Toast.LENGTH_SHORT).show()
+                        val res = UserscriptManager.downloadUserscript(url)
+                        res.onSuccess { parsed ->
+                            app.database.addUserscript(
+                                name = parsed.name,
+                                matchPattern = parsed.matchPatterns.joinToString("\n"),
+                                code = parsed.code,
+                                version = parsed.version,
+                                description = parsed.description,
+                                runAt = parsed.runAt,
+                                sourceUrl = parsed.sourceUrl
+                            )
+                            onInstalled()
+                            Toast.makeText(
+                                this@HeliumPageActivity,
+                                "Installed '${parsed.name}' v${parsed.version}",
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        }.onFailure { err ->
+                            Toast.makeText(
+                                this@HeliumPageActivity,
+                                "Failed to install: ${err.message}",
+                                Toast.LENGTH_LONG
+                            ).show()
+                        }
+                    }
+                }
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun showManualUserscriptDialog(onSaved: () -> Unit) {
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            val p = (20 * resources.displayMetrics.density).toInt()
+            setPadding(p, p / 2, p, 0)
+        }
+        val etName = EditText(this).apply {
+            hint = "Script name (optional if ==UserScript== header present)"
+            setTextColor(getColor(R.color.helium_text_primary))
+            setHintTextColor(getColor(R.color.helium_text_secondary))
+        }
+        val etPattern = EditText(this).apply {
+            hint = "Match pattern (* or domain)"
+            setText("*")
+            setTextColor(getColor(R.color.helium_text_primary))
+            setHintTextColor(getColor(R.color.helium_text_secondary))
+        }
+        val etCode = EditText(this).apply {
+            hint = "JavaScript code (supports // ==UserScript== & GM_*)"
+            minLines = 4
+            setTextColor(getColor(R.color.helium_text_primary))
+            setHintTextColor(getColor(R.color.helium_text_secondary))
+        }
+        container.addView(etName)
+        container.addView(etPattern)
+        container.addView(etCode)
+        MaterialAlertDialogBuilder(this)
+            .setTitle("New Userscript (.js)")
+            .setView(container)
+            .setPositiveButton("Save") { _, _ ->
+                val code = etCode.text.toString().trim()
+                if (code.isNotEmpty()) {
+                    val parsed = UserscriptManager.parseMetadata(code)
+                    val finalName = etName.text.toString().trim().ifBlank { parsed.name }
+                    val userPattern = etPattern.text.toString().trim()
+                    val finalPattern = if (code.contains("==UserScript==", ignoreCase = true) && userPattern == "*") {
+                        parsed.matchPatterns.joinToString("\n")
+                    } else {
+                        userPattern.ifBlank { parsed.matchPatterns.joinToString("\n") }
+                    }
+                    app.database.addUserscript(
+                        name = finalName,
+                        matchPattern = finalPattern,
+                        code = code,
+                        version = parsed.version,
+                        description = parsed.description,
+                        runAt = parsed.runAt,
+                        sourceUrl = ""
+                    )
+                    onSaved()
+                }
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun renderFilterListsPage() {
+        binding.tvPageTitle.text = "Filter Lists"
+        binding.btnPageHeaderAction.visibility = View.VISIBLE
+        binding.btnPageHeaderAction.text = "Update all"
+
+        fun buildRows(): List<PanelRowItem> = FilterListCatalog.ALL_SOURCES.map { src ->
+            val count = app.blockEngine.getListRuleCount(src.id)
+            val updated = app.blockEngine.getListLastUpdated(src.id)
+            val sub = if (updated > 0) {
+                val date = DateFormat.format("MMM dd HH:mm", Date(updated))
+                "$count rules • Updated $date"
+            } else {
+                src.description
+            }
+            PanelRowItem(
+                id = src.id,
+                title = "${src.name} (${src.category})",
+                subtitle = sub,
+                hasSwitch = true,
+                isChecked = app.blockEngine.isListEnabled(src.id)
+            )
+        }
+
+        val adapter = HeliumPanelAdapter(
+            items = buildRows().toMutableList(),
+            onClick = {},
+            onToggle = { row, checked ->
+                app.blockEngine.setListEnabled(row.id, checked)
+                lifecycleScope.launch { app.blockEngine.reloadAllRules() }
+            }
+        )
+        binding.rvPageList.layoutManager = LinearLayoutManager(this)
+        binding.rvPageList.adapter = adapter
+
+        binding.btnPageHeaderAction.setOnClickListener {
+            binding.btnPageHeaderAction.isEnabled = false
+            binding.btnPageHeaderAction.text = "Updating…"
+            lifecycleScope.launch {
+                val res = app.blockEngine.updateEnabledLists { name, idx, total ->
+                    binding.tvPageTitle.text = "Updating $idx/$total: $name"
+                }
+                binding.tvPageTitle.text = "Filter Lists"
+                binding.btnPageHeaderAction.isEnabled = true
+                binding.btnPageHeaderAction.text = "Update all"
+                adapter.replaceItems(buildRows())
+                Toast.makeText(
+                    this@HeliumPageActivity,
+                    "Updated ${res.succeeded} lists (${res.totalRulesLoaded} rules)",
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
+        }
+    }
+
+    private fun renderBangsPage() {
+        binding.tvPageTitle.text = "Local !Bangs"
+        binding.btnPageHeaderAction.visibility = View.VISIBLE
+        binding.btnPageHeaderAction.text = "+ Add"
+
+        lateinit var adapter: HeliumPanelAdapter
+        fun loadRows(): List<PanelRowItem> = app.services.getAllBangs().map { b ->
+            PanelRowItem(
+                id = b.trigger,
+                title = "${b.trigger}  →  ${b.name}",
+                subtitle = b.templateUrl,
+                secondaryIconRes = R.drawable.ic_delete,
+                secondaryContentDesc = "Delete bang"
+            )
+        }
+
+        adapter = HeliumPanelAdapter(
+            items = loadRows().toMutableList(),
+            onClick = { row ->
+                val b = app.services.getAllBangs().firstOrNull { it.trigger == row.id } ?: return@HeliumPanelAdapter
+                showBangEditor(b.trigger, b.name, b.templateUrl) { adapter.replaceItems(loadRows()) }
+            },
+            onSecondaryClick = { row ->
+                app.services.deleteBang(row.id)
+                adapter.removeById(row.id)
+            }
+        )
+        binding.rvPageList.layoutManager = LinearLayoutManager(this)
+        binding.rvPageList.adapter = adapter
+
+        binding.btnPageHeaderAction.setOnClickListener {
+            showBangEditor("", "", "https://") { adapter.replaceItems(loadRows()) }
+        }
+    }
+
+    private fun showBangEditor(trigger: String, name: String, url: String, onSaved: () -> Unit) {
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            val p = (20 * resources.displayMetrics.density).toInt()
+            setPadding(p, p / 2, p, 0)
+        }
+        val etT = EditText(this).apply {
+            hint = "!g, !yt, !dev"
+            setText(trigger)
+            setTextColor(getColor(R.color.helium_text_primary))
+            setHintTextColor(getColor(R.color.helium_text_secondary))
+        }
+        val etN = EditText(this).apply {
+            hint = "Name"
+            setText(name)
+            setTextColor(getColor(R.color.helium_text_primary))
+            setHintTextColor(getColor(R.color.helium_text_secondary))
+        }
+        val etU = EditText(this).apply {
+            hint = "Template URL (e.g. https://site.com/?q=)"
+            setText(url)
+            setTextColor(getColor(R.color.helium_text_primary))
+            setHintTextColor(getColor(R.color.helium_text_secondary))
+        }
+        container.addView(etT); container.addView(etN); container.addView(etU)
+        MaterialAlertDialogBuilder(this)
+            .setTitle(if (trigger.isBlank()) "Add !Bang" else "Edit $trigger")
+            .setView(container)
+            .setPositiveButton("Save") { _, _ ->
+                app.services.upsertBang(etT.text.toString(), etN.text.toString(), etU.text.toString())
+                onSaved()
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun simpleWatcher(onChanged: (String) -> Unit) = object : TextWatcher {
+        override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+        override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
+            onChanged(s?.toString().orEmpty())
+        }
+        override fun afterTextChanged(s: Editable?) {}
+    }
+
+    companion object {
+        const val EXTRA_PAGE_TYPE = "extra_page_type"
+        const val EXTRA_OPEN_URL = "extra_open_url"
+
+        const val PAGE_SETTINGS = "settings"
+        const val PAGE_HISTORY = "history"
+        const val PAGE_DOWNLOADS = "downloads"
+        const val PAGE_BOOKMARKS = "bookmarks"
+        const val PAGE_SITE_COOKIES = "site_cookies"
+        const val PAGE_SITE_PERMISSIONS = "site_permissions"
+        const val PAGE_USERSCRIPTS = "userscripts"
+        const val PAGE_FILTER_LISTS = "filter_lists"
+        const val PAGE_BANGS = "bangs"
+    }
+}
