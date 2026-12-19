@@ -1,6 +1,6 @@
 # Helium Android
 
-An **unofficial** Android port inspired by [Helium Browser](https://github.com/imputnet/helium-browser) by **imputnet**. Built using **Android WebView**, designed to deliver a lightweight, minimalist, and ad-free browsing experience.
+An **unofficial** Android port inspired by [Helium Browser](https://github.com/imputnet/helium) by **imputnet**. Built using **Android WebView**, designed to deliver a lightweight, minimalist, and ad-free browsing experience.
 
 > **Disclaimer:** This is a community-made, **unofficial** port. It is not affiliated with, endorsed, or maintained by the original [imputnet](https://github.com/imputnet) team.
 
