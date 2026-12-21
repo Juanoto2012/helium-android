@@ -9,4 +9,15 @@
     public static int i(...);
 }
 
+-keepattributes *Annotation*,JavascriptInterface
+-keepclassmembers class * {
+    @android.webkit.JavascriptInterface <methods>;
+}
+-keep public class com.example.services.HeliumUpdateJobService {
+    public <init>();
+}
+-keep public class com.example.notifications.HeliumNotificationReceiver {
+    public <init>();
+}
+
 -dontwarn org.robolectric.**

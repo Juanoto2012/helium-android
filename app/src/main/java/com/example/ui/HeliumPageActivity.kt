@@ -1,10 +1,12 @@
 package com.example.ui
 
+import android.Manifest
 import android.app.Activity
 import android.app.DownloadManager
 import android.content.Intent
 import android.content.res.Configuration
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.provider.DocumentsContract
 import android.text.Editable
@@ -33,7 +35,9 @@ import com.example.data.DownloadEntry
 import com.example.data.PermissionDecision
 import com.example.data.SiteDataManager
 import com.example.databinding.ActivityHeliumPageBinding
+import com.example.notifications.HeliumNotificationHelper
 import com.example.services.GitHubUpdateChecker
+import com.example.services.HeliumUpdateJobService
 import com.example.services.SearchEngine
 import com.example.userscripts.UserscriptManager
 import com.example.widget.HeliumSearchWidgetProvider
@@ -48,6 +52,18 @@ class HeliumPageActivity : AppCompatActivity() {
     private var pageType: String = PAGE_SETTINGS
     private var onDownloadFolderSelected: ((String) -> Unit)? = null
     private var onUserscriptImported: (() -> Unit)? = null
+
+    private val notificationPermLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (!granted) {
+            Toast.makeText(
+                this,
+                "Notification permission denied — enable it in Android settings to receive alerts",
+                Toast.LENGTH_LONG
+            ).show()
+        }
+    }
 
     private val folderPickerLauncher = registerForActivityResult(
         ActivityResultContracts.OpenDocumentTree()
@@ -255,6 +271,32 @@ class HeliumPageActivity : AppCompatActivity() {
 
         s.rowSettingsSitePermissions.setOnClickListener {
             openPage(PAGE_SITE_PERMISSIONS)
+        }
+
+        s.switchPageSiteNotifications.isChecked = app.prefs.siteNotificationsEnabled
+        s.switchPageSiteNotifications.setOnCheckedChangeListener { _, checked ->
+            app.prefs.siteNotificationsEnabled = checked
+            if (checked && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                !HeliumNotificationHelper.hasNotificationPermission(this)
+            ) {
+                notificationPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            }
+        }
+
+        s.switchPageDailyUpdates.isChecked = app.prefs.dailyUpdateChecksEnabled
+        s.switchPageDailyUpdates.setOnCheckedChangeListener { _, checked ->
+            app.prefs.dailyUpdateChecksEnabled = checked
+            HeliumUpdateJobService.scheduleDailyCheck(this, checked)
+            if (checked && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                !HeliumNotificationHelper.hasNotificationPermission(this)
+            ) {
+                notificationPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            }
+            Toast.makeText(
+                this,
+                if (checked) "Daily update notifications enabled" else "Daily update checks paused",
+                Toast.LENGTH_SHORT
+            ).show()
         }
 
         s.rowSettingsGitHub.setOnClickListener {
@@ -506,22 +548,30 @@ class HeliumPageActivity : AppCompatActivity() {
         binding.tvPageTitle.text = "Site cookies & storage"
         binding.pageSearchContainer.visibility = View.VISIBLE
         binding.etPageSearch.hint = "Search site domain"
+        binding.tvPageSummary.visibility = View.VISIBLE
         binding.btnPageHeaderAction.visibility = View.VISIBLE
-        binding.btnPageHeaderAction.text = "+ Domain"
+        binding.btnPageHeaderAction.text = "Options"
 
         var allSites = SiteDataManager.getKnownSitesWithCookies(app.database)
         lateinit var adapter: HeliumPanelAdapter
+
+        fun updateSummary() {
+            val totalCookies = allSites.sumOf { it.cookies.size }
+            val sitesWithCookies = allSites.count { it.cookies.isNotEmpty() }
+            binding.tvPageSummary.text =
+                "$sitesWithCookies active sites • $totalCookies stored cookies (${allSites.size} tracked domains)"
+        }
 
         fun filterRows(query: String): List<PanelRowItem> {
             val q = query.trim().lowercase()
             return allSites
                 .filter { q.isEmpty() || it.host.contains(q) }
                 .map { site ->
-                    val count = site.cookieNames.size
-                    val preview = if (count == 0) {
-                        "0 active cookies • Tap trash to clear site storage"
-                    } else {
-                        "$count cookies (${site.cookieNames.take(3).joinToString(", ")})"
+                    val count = site.cookies.size
+                    val preview = when {
+                        count == 0 -> "0 active cookies • Tap trash to clear site storage"
+                        count == 1 -> "1 cookie • ${site.cookies.first().name}"
+                        else -> "$count cookies • ${site.cookies.take(3).joinToString(", ") { it.name }}"
                     }
                     PanelRowItem(
                         id = site.host,
@@ -535,38 +585,79 @@ class HeliumPageActivity : AppCompatActivity() {
 
         fun refreshSiteList() {
             allSites = SiteDataManager.getKnownSitesWithCookies(app.database)
+            updateSummary()
             adapter.replaceItems(filterRows(binding.etPageSearch.text.toString()))
             binding.tvPageEmpty.visibility = if (adapter.itemCount == 0) View.VISIBLE else View.GONE
         }
 
+        fun showSiteCookieInspector(host: String) {
+            val cookies = SiteDataManager.getCookiesForHost(host)
+            if (cookies.isEmpty()) {
+                MaterialAlertDialogBuilder(this)
+                    .setTitle(host)
+                    .setMessage("No active HTTP cookies detected for $host.\nYou can still clear local storage and cache data for this site.")
+                    .setPositiveButton("Clear site storage") { _, _ ->
+                        SiteDataManager.clearSiteCookiesAndStorage(host)
+                        refreshSiteList()
+                        Toast.makeText(this, "Cleared site storage for $host", Toast.LENGTH_SHORT).show()
+                    }
+                    .setNegativeButton("Close", null)
+                    .show()
+                return
+            }
+
+            val labels = cookies.map { c ->
+                val shortVal = if (c.value.length > 44) c.value.take(44) + "…" else c.value
+                "${c.name}\n= $shortVal"
+            }.toTypedArray()
+
+            MaterialAlertDialogBuilder(this)
+                .setTitle("$host (${cookies.size} cookies)")
+                .setItems(labels) { _, which ->
+                    val picked = cookies[which]
+                    MaterialAlertDialogBuilder(this)
+                        .setTitle(picked.name)
+                        .setMessage("Domain: $host\n\nValue:\n${picked.value.ifBlank { "(empty)" }}")
+                        .setPositiveButton("Delete cookie") { _, _ ->
+                            SiteDataManager.deleteSingleCookie(host, picked.name)
+                            refreshSiteList()
+                            Toast.makeText(this, "Deleted '${picked.name}'", Toast.LENGTH_SHORT).show()
+                        }
+                        .setNegativeButton("Back") { _, _ ->
+                            showSiteCookieInspector(host)
+                        }
+                        .show()
+                }
+                .setPositiveButton("Delete all for site") { _, _ ->
+                    val cleared = SiteDataManager.clearSiteCookiesAndStorage(host)
+                    refreshSiteList()
+                    Toast.makeText(this, "Cleared $cleared cookies for $host", Toast.LENGTH_SHORT).show()
+                }
+                .setNegativeButton("Close", null)
+                .show()
+        }
+
         adapter = HeliumPanelAdapter(
             items = filterRows("").toMutableList(),
-            onClick = { row ->
-                val info = allSites.firstOrNull { it.host == row.id }
-                val names = info?.cookieNames?.joinToString("\n• ") ?: ""
-                val msg = if (names.isEmpty()) "No active HTTP cookies detected for ${row.id}."
-                else "Stored cookies:\n• $names"
+            onClick = { row -> showSiteCookieInspector(row.id) },
+            onSecondaryClick = { row ->
                 MaterialAlertDialogBuilder(this)
-                    .setTitle(row.id)
-                    .setMessage(msg)
-                    .setPositiveButton("Delete Site Cookies") { _, _ ->
+                    .setTitle("Clear ${row.id}?")
+                    .setMessage("Remove all cookies and site storage for ${row.id}?")
+                    .setPositiveButton("Delete") { _, _ ->
                         val cleared = SiteDataManager.clearSiteCookiesAndStorage(row.id)
                         refreshSiteList()
                         Toast.makeText(this, "Cleared $cleared cookies for ${row.id}", Toast.LENGTH_SHORT).show()
                     }
-                    .setNegativeButton("Close", null)
+                    .setNegativeButton("Cancel", null)
                     .show()
-            },
-            onSecondaryClick = { row ->
-                val cleared = SiteDataManager.clearSiteCookiesAndStorage(row.id)
-                refreshSiteList()
-                Toast.makeText(this, "Cleared $cleared cookies for ${row.id}", Toast.LENGTH_SHORT).show()
             }
         )
 
         binding.rvPageList.layoutManager = LinearLayoutManager(this)
         binding.rvPageList.adapter = adapter
-        binding.tvPageEmpty.text = "Visit websites to manage their cookies individually, or tap + Domain."
+        binding.tvPageEmpty.text = "Visit websites to inspect and manage their cookies individually, or tap Options."
+        updateSummary()
         binding.tvPageEmpty.visibility = if (adapter.itemCount == 0) View.VISIBLE else View.GONE
 
         binding.btnPageSearchClear.setOnClickListener {
@@ -579,29 +670,51 @@ class HeliumPageActivity : AppCompatActivity() {
         })
 
         binding.btnPageHeaderAction.setOnClickListener {
-            val container = LinearLayout(this).apply {
-                orientation = LinearLayout.VERTICAL
-                val p = (20 * resources.displayMetrics.density).toInt()
-                setPadding(p, p / 2, p, 0)
-            }
-            val input = EditText(this).apply {
-                hint = "e.g. youtube.com or reddit.com"
-                setTextColor(getColor(R.color.helium_text_primary))
-                setHintTextColor(getColor(R.color.helium_text_secondary))
-            }
-            container.addView(input)
+            val actions = arrayOf("Clear specific domain…", "Clear all cookies & site storage")
             MaterialAlertDialogBuilder(this)
-                .setTitle("Clear cookies for domain")
-                .setView(container)
-                .setPositiveButton("Clear") { _, _ ->
-                    val host = input.text.toString().trim()
-                    if (host.isNotEmpty()) {
-                        val cleared = SiteDataManager.clearSiteCookiesAndStorage(host)
-                        refreshSiteList()
-                        Toast.makeText(this, "Cleared $cleared cookies for $host", Toast.LENGTH_SHORT).show()
+                .setTitle("Cookies & site storage")
+                .setItems(actions) { _, which ->
+                    when (which) {
+                        0 -> {
+                            val container = LinearLayout(this).apply {
+                                orientation = LinearLayout.VERTICAL
+                                val p = (20 * resources.displayMetrics.density).toInt()
+                                setPadding(p, p / 2, p, 0)
+                            }
+                            val input = EditText(this).apply {
+                                hint = "e.g. youtube.com or reddit.com"
+                                setTextColor(getColor(R.color.helium_text_primary))
+                                setHintTextColor(getColor(R.color.helium_text_secondary))
+                            }
+                            container.addView(input)
+                            MaterialAlertDialogBuilder(this)
+                                .setTitle("Clear cookies for domain")
+                                .setView(container)
+                                .setPositiveButton("Clear") { _, _ ->
+                                    val host = input.text.toString().trim()
+                                    if (host.isNotEmpty()) {
+                                        val cleared = SiteDataManager.clearSiteCookiesAndStorage(host)
+                                        refreshSiteList()
+                                        Toast.makeText(this, "Cleared $cleared cookies for $host", Toast.LENGTH_SHORT).show()
+                                    }
+                                }
+                                .setNegativeButton("Cancel", null)
+                                .show()
+                        }
+                        1 -> {
+                            MaterialAlertDialogBuilder(this)
+                                .setTitle("Clear all cookies?")
+                                .setMessage("This signs you out of websites and removes all stored cookies and site storage.")
+                                .setPositiveButton("Clear all") { _, _ ->
+                                    SiteDataManager.clearAllCookies()
+                                    refreshSiteList()
+                                    Toast.makeText(this, "Cleared all cookies & site storage", Toast.LENGTH_SHORT).show()
+                                }
+                                .setNegativeButton("Cancel", null)
+                                .show()
+                        }
                     }
                 }
-                .setNegativeButton("Cancel", null)
                 .show()
         }
     }
@@ -661,13 +774,13 @@ class HeliumPageActivity : AppCompatActivity() {
 
         binding.rvPageList.layoutManager = LinearLayoutManager(this)
         binding.rvPageList.adapter = adapter
-        binding.tvPageEmpty.text = "No site permissions granted or blocked yet.\nPermissions appear here when websites request camera, mic, location, or DRM."
+        binding.tvPageEmpty.text = "No site permissions granted or blocked yet.\nPermissions appear here when websites request camera, mic, location, notifications, or DRM."
         binding.tvPageEmpty.visibility = if (adapter.itemCount == 0) View.VISIBLE else View.GONE
 
         binding.btnPageHeaderAction.setOnClickListener {
             MaterialAlertDialogBuilder(this)
                 .setTitle("Reset all site permissions?")
-                .setMessage("Websites will ask again before accessing camera, microphone, location, or DRM.")
+                .setMessage("Websites will ask again before accessing camera, microphone, location, notifications, or DRM.")
                 .setPositiveButton("Reset") { _, _ ->
                     app.sitePermissions.clearAll()
                     refreshList()

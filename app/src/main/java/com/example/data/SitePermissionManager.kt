@@ -9,6 +9,7 @@ enum class SitePermissionType(val id: String, val label: String) {
     CAMERA("camera", "Camera"),
     MICROPHONE("microphone", "Microphone"),
     LOCATION("location", "Location"),
+    NOTIFICATIONS("notifications", "Notifications"),
     PROTECTED_MEDIA("protected_media", "Protected media (DRM)");
 
     companion object {

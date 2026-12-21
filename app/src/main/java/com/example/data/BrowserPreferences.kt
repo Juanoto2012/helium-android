@@ -47,6 +47,18 @@ class BrowserPreferences(context: Context) {
         get() = prefs.getString(KEY_DOWNLOAD_FOLDER_LABEL, "Downloads (Default)") ?: "Downloads (Default)"
         set(value) = prefs.edit().putString(KEY_DOWNLOAD_FOLDER_LABEL, value).apply()
 
+    var dailyUpdateChecksEnabled: Boolean
+        get() = prefs.getBoolean(KEY_DAILY_UPDATES, true)
+        set(value) = prefs.edit().putBoolean(KEY_DAILY_UPDATES, value).apply()
+
+    var lastNotifiedUpdateTag: String?
+        get() = prefs.getString(KEY_LAST_NOTIFIED_UPDATE_TAG, null)
+        set(value) = prefs.edit().putString(KEY_LAST_NOTIFIED_UPDATE_TAG, value).apply()
+
+    var siteNotificationsEnabled: Boolean
+        get() = prefs.getBoolean(KEY_SITE_NOTIFICATIONS, true)
+        set(value) = prefs.edit().putBoolean(KEY_SITE_NOTIFICATIONS, value).apply()
+
     fun applyThemeMode() {
         AppCompatDelegate.setDefaultNightMode(themeMode.nightMode)
     }
@@ -59,5 +71,8 @@ class BrowserPreferences(context: Context) {
         private const val KEY_HTTPS_UPGRADE = "https_upgrade"
         private const val KEY_DOWNLOAD_TREE_URI = "download_tree_uri"
         private const val KEY_DOWNLOAD_FOLDER_LABEL = "download_folder_label"
+        private const val KEY_DAILY_UPDATES = "daily_updates_enabled"
+        private const val KEY_LAST_NOTIFIED_UPDATE_TAG = "last_notified_update_tag"
+        private const val KEY_SITE_NOTIFICATIONS = "site_notifications_enabled"
     }
 }

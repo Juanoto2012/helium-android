@@ -15,13 +15,16 @@ import android.graphics.Color
 import android.graphics.Outline
 import android.net.Uri
 import android.net.http.SslError
+import android.os.Build
 import android.os.Bundle
 import android.print.PrintAttributes
 import android.print.PrintManager
+import android.provider.Settings
 import android.speech.RecognizerIntent
 import android.text.Editable
 import android.text.TextWatcher
 import android.util.TypedValue
+import android.webkit.JavascriptInterface
 import android.view.Gravity
 import android.view.KeyEvent
 import android.view.MotionEvent
@@ -72,9 +75,11 @@ import com.example.data.PermissionDecision
 import com.example.data.SitePermissionType
 import com.example.databinding.ActivityMainBinding
 import com.example.databinding.DialogHeliumMenuBinding
+import com.example.notifications.HeliumNotificationHelper
 import com.example.services.HeliumServices
 import com.example.services.NavigationTarget
 import com.example.services.SearchSuggestionClient
+import com.example.services.WebPolyfills
 import com.example.tabs.BrowserTab
 import com.example.ui.HeliumPageActivity
 import com.example.ui.HeliumPanels
@@ -102,21 +107,41 @@ class MainActivity : AppCompatActivity() {
     private var customViewCallback: WebChromeClient.CustomViewCallback? = null
     private var fileUploadCallback: ValueCallback<Array<Uri>>? = null
     private val youtubeScriptHandlers = mutableMapOf<String, ScriptHandler>()
+    private val polyfillScriptHandlers = mutableMapOf<String, ScriptHandler>()
+
+    private var isMediaPlaying = false
+    private var mediaPlayingTabId: String? = null
+    private var lastMediaTitle = ""
+    private var lastMediaArtist = ""
 
     private lateinit var suggestionsAdapter: SearchSuggestionAdapter
     private var suggestionJob: Job? = null
     private var suppressSuggestionWatcher = false
     private var lastTouchX = 0f
     private var lastTouchY = 0f
-    private var pendingRuntimePermissionCallback: ((Boolean) -> Unit)? = null
+    private val runtimePermissionQueue = ArrayDeque<Pair<List<String>, (Boolean) -> Unit>>()
+    private var activeRuntimePermissionRequest: Pair<List<String>, (Boolean) -> Unit>? = null
+    private var askedNotificationPermissionOnce = false
 
     private val runtimePermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
     ) { results ->
-        val granted = results.values.isNotEmpty() && results.values.all { it }
-        val cb = pendingRuntimePermissionCallback
-        pendingRuntimePermissionCallback = null
-        cb?.invoke(granted)
+        val current = activeRuntimePermissionRequest
+        activeRuntimePermissionRequest = null
+        val requested = current?.first.orEmpty()
+        val granted = requested.isNotEmpty() && requested.all { perm ->
+            results[perm] == true ||
+                ContextCompat.checkSelfPermission(this, perm) == PackageManager.PERMISSION_GRANTED
+        }
+        val permanentlyDenied = !granted && requested.any { perm ->
+            ContextCompat.checkSelfPermission(this, perm) != PackageManager.PERMISSION_GRANTED &&
+                !shouldShowRequestPermissionRationale(perm)
+        }
+        current?.second?.invoke(granted)
+        if (permanentlyDenied && requested.any { it != Manifest.permission.POST_NOTIFICATIONS }) {
+            showOpenAppSettingsDialog(requested)
+        }
+        processNextRuntimePermission()
     }
 
     private val isPageLoading: Boolean
@@ -185,6 +210,7 @@ class MainActivity : AppCompatActivity() {
         setupHomePage()
         setupFindInPage()
         setupBackNavigation()
+        registerMediaNotificationActions()
 
         val incomingUrl = extractIncomingUrl(intent)
         if (app.tabManager.getTabCount() == 0) {
@@ -202,6 +228,26 @@ class MainActivity : AppCompatActivity() {
         activateCurrentTab(initialLoad = true)
         if (isWidgetLaunch) {
             handleWidgetIntent(intent)
+        }
+    }
+
+    private fun registerMediaNotificationActions() {
+        HeliumNotificationHelper.mediaActionListener = { action ->
+            runOnUiThread {
+                val targetTabId = mediaPlayingTabId ?: app.tabManager.activeTabId
+                val wv = targetTabId?.let { app.tabManager.getWebView(it) } ?: app.tabManager.activeWebView
+                when (action) {
+                    HeliumNotificationHelper.ACTION_MEDIA_TOGGLE -> {
+                        wv?.evaluateJavascript("window.__heliumMediaToggle && window.__heliumMediaToggle();", null)
+                    }
+                    HeliumNotificationHelper.ACTION_MEDIA_STOP -> {
+                        wv?.evaluateJavascript("window.__heliumMediaStop && window.__heliumMediaStop();", null)
+                        isMediaPlaying = false
+                        mediaPlayingTabId = null
+                        HeliumNotificationHelper.cancelMediaNotification(this)
+                    }
+                }
+            }
         }
     }
 
@@ -345,19 +391,6 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        binding.btnReloadStop.setOnClickListener {
-            val tab = app.tabManager.getActiveTab() ?: return@setOnClickListener
-            if (tab.isHomePage) {
-                refreshHomeView()
-                return@setOnClickListener
-            }
-            val wv = app.tabManager.activeWebView ?: return@setOnClickListener
-            if (isPageLoading) {
-                wv.stopLoading()
-            } else {
-                wv.reload()
-            }
-        }
     }
 
     private fun setupTopBarActions() {
@@ -366,21 +399,6 @@ class MainActivity : AppCompatActivity() {
             HeliumPanels.showSecurityInfoDialog(this, app, tab) {
                 openSettings()
             }
-        }
-
-        binding.btnBookmark.setOnClickListener {
-            val tab = app.tabManager.getActiveTab() ?: return@setOnClickListener
-            if (tab.isHomePage) {
-                Toast.makeText(this, "Open a webpage to bookmark it", Toast.LENGTH_SHORT).show()
-                return@setOnClickListener
-            }
-            val added = app.database.toggleBookmark(tab.title, tab.url)
-            updateBookmarkIcon(tab)
-            Toast.makeText(
-                this,
-                if (added) "Bookmarked" else "Removed from bookmarks",
-                Toast.LENGTH_SHORT
-            ).show()
         }
 
         binding.btnHeliumBlock.setOnClickListener {
@@ -614,7 +632,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun returnTabToHomePage(tab: BrowserTab) {
-        removeYoutubeScriptHandler(tab.id)
+        clearTabScriptsAndMedia(tab.id)
         loadingTabIds.remove(tab.id)
         app.tabManager.discardWebView(tab.id) { wv -> binding.webViewSlot.removeView(wv) }
         tab.isHomePage = true
@@ -624,6 +642,18 @@ class MainActivity : AppCompatActivity() {
         tab.favicon = null
         tab.resetBlocked()
         activateCurrentTab(initialLoad = false)
+    }
+
+    private fun clearTabScriptsAndMedia(tabId: String) {
+        removeYoutubeScriptHandler(tabId)
+        polyfillScriptHandlers.remove(tabId)?.let { handler ->
+            runCatching { handler.remove() }
+        }
+        if (mediaPlayingTabId == tabId) {
+            isMediaPlaying = false
+            mediaPlayingTabId = null
+            HeliumNotificationHelper.cancelMediaNotification(this)
+        }
     }
 
     private fun submitOmnibox(rawInput: String) {
@@ -736,7 +766,9 @@ class MainActivity : AppCompatActivity() {
             defaultMobileUserAgent = webView.settings.userAgentString
         }
         applyWebSettings(webView, tab)
+        attachPolyfillBridges(webView, tab)
         syncYoutubeDocumentStartScript(tab.id, webView)
+        syncPolyfillDocumentStartScript(tab.id, webView)
 
         webView.setFindListener { activeMatchOrdinal, numberOfMatches, _ ->
             val current = if (numberOfMatches == 0) 0 else activeMatchOrdinal + 1
@@ -976,7 +1008,7 @@ class MainActivity : AppCompatActivity() {
 
             override fun onRenderProcessGone(view: WebView?, detail: RenderProcessGoneDetail?): Boolean {
                 runOnUiThread {
-                    removeYoutubeScriptHandler(tab.id)
+                    clearTabScriptsAndMedia(tab.id)
                     loadingTabIds.remove(tab.id)
                     app.tabManager.discardWebView(tab.id) { wv -> binding.webViewSlot.removeView(wv) }
                     if (app.tabManager.activeTabId == tab.id) {
@@ -1038,11 +1070,162 @@ class MainActivity : AppCompatActivity() {
     private fun injectPagePrivacyScripts(view: WebView?, url: String?) {
         if (view == null || url.isNullOrBlank()) return
         val host = LanGuard.extractHost(url)
+        view.evaluateJavascript(WebPolyfills.NOTIFICATION_POLYFILL_SCRIPT, null)
+        view.evaluateJavascript(WebPolyfills.MEDIA_TRACKER_SCRIPT, null)
         app.blockEngine.buildCosmeticCssScript(host)?.let { cssJs ->
             view.evaluateJavascript(cssJs, null)
         }
         app.blockEngine.buildYoutubeAdblockScript(host)?.let { ytJs ->
             view.evaluateJavascript(ytJs, null)
+        }
+    }
+
+    private fun attachPolyfillBridges(webView: WebView, tab: BrowserTab) {
+        webView.addJavascriptInterface(object {
+            @JavascriptInterface
+            fun getPermission(rawOrigin: String?): String {
+                if (!app.prefs.siteNotificationsEnabled) return "denied"
+                val origin = sanitizeHttpOrigin(rawOrigin) ?: return "default"
+                return when (app.sitePermissions.getDecision(origin, SitePermissionType.NOTIFICATIONS)) {
+                    PermissionDecision.ALLOW -> "granted"
+                    PermissionDecision.DENY -> "denied"
+                    PermissionDecision.ASK -> "default"
+                }
+            }
+
+            @JavascriptInterface
+            fun requestPermission(rawOrigin: String?, rawReqId: String?) {
+                val reqId = rawReqId?.filter { it.isDigit() }?.take(12).orEmpty()
+                if (reqId.isEmpty()) return
+                runOnUiThread {
+                    val resolve = { state: String ->
+                        webView.evaluateJavascript(
+                            "window.__heliumResolveNotifyPerm && window.__heliumResolveNotifyPerm('$reqId','$state');",
+                            null
+                        )
+                    }
+                    if (!app.prefs.siteNotificationsEnabled) {
+                        resolve("denied")
+                        return@runOnUiThread
+                    }
+                    val origin = sanitizeHttpOrigin(rawOrigin)
+                    if (origin == null) {
+                        resolve("denied")
+                        return@runOnUiThread
+                    }
+                    val host = app.services.formatCleanDomain(origin).ifBlank { origin }
+                    when (app.sitePermissions.getDecision(origin, SitePermissionType.NOTIFICATIONS)) {
+                        PermissionDecision.ALLOW -> {
+                            ensureNotificationPermission { granted ->
+                                resolve(if (granted) "granted" else "denied")
+                            }
+                        }
+                        PermissionDecision.DENY -> resolve("denied")
+                        PermissionDecision.ASK -> {
+                            MaterialAlertDialogBuilder(this@MainActivity)
+                                .setTitle("$host wants to send notifications")
+                                .setMessage("Allow notifications from $host?")
+                                .setPositiveButton("Allow") { _, _ ->
+                                    app.sitePermissions.setDecision(
+                                        origin,
+                                        SitePermissionType.NOTIFICATIONS,
+                                        PermissionDecision.ALLOW
+                                    )
+                                    ensureNotificationPermission { granted ->
+                                        resolve(if (granted) "granted" else "denied")
+                                    }
+                                }
+                                .setNegativeButton("Block") { _, _ ->
+                                    app.sitePermissions.setDecision(
+                                        origin,
+                                        SitePermissionType.NOTIFICATIONS,
+                                        PermissionDecision.DENY
+                                    )
+                                    resolve("denied")
+                                }
+                                .setOnCancelListener { resolve("default") }
+                                .show()
+                        }
+                    }
+                }
+            }
+
+            @JavascriptInterface
+            fun showNotification(rawOrigin: String?, title: String?, body: String?, targetUrl: String?) {
+                if (!app.prefs.siteNotificationsEnabled) return
+                val origin = sanitizeHttpOrigin(rawOrigin) ?: return
+                if (app.sitePermissions.getDecision(origin, SitePermissionType.NOTIFICATIONS) != PermissionDecision.ALLOW) {
+                    return
+                }
+                val safeUrl = targetUrl?.takeIf {
+                    it.startsWith("http://", ignoreCase = true) || it.startsWith("https://", ignoreCase = true)
+                } ?: origin
+                val host = app.services.formatCleanDomain(origin).ifBlank { origin }
+                runOnUiThread {
+                    HeliumNotificationHelper.showSiteNotification(
+                        context = this@MainActivity,
+                        originHost = host,
+                        title = title?.take(120).orEmpty(),
+                        body = body?.take(500).orEmpty(),
+                        targetUrl = safeUrl
+                    )
+                }
+            }
+        }, WebPolyfills.NOTIFICATION_JS_INTERFACE)
+
+        webView.addJavascriptInterface(object {
+            @JavascriptInterface
+            fun onMediaStateChanged(title: String?, artist: String?, playing: Boolean) {
+                runOnUiThread {
+                    val safeTitle = title?.take(120)?.trim().orEmpty()
+                    val safeArtist = artist?.take(120)?.trim().orEmpty()
+                    if (playing) {
+                        isMediaPlaying = true
+                        mediaPlayingTabId = tab.id
+                        lastMediaTitle = safeTitle.ifBlank { tab.title }
+                        lastMediaArtist = safeArtist.ifBlank { app.services.formatCleanDomain(tab.url) }
+                        HeliumNotificationHelper.showMediaNotification(
+                            context = this@MainActivity,
+                            title = lastMediaTitle,
+                            subtitle = lastMediaArtist,
+                            isPlaying = true
+                        )
+                    } else if (mediaPlayingTabId == tab.id) {
+                        isMediaPlaying = false
+                        val shownTitle = safeTitle.ifBlank { lastMediaTitle.ifBlank { tab.title } }
+                        val shownArtist = safeArtist.ifBlank { lastMediaArtist }
+                        HeliumNotificationHelper.showMediaNotification(
+                            context = this@MainActivity,
+                            title = shownTitle,
+                            subtitle = shownArtist,
+                            isPlaying = false
+                        )
+                    }
+                }
+            }
+        }, WebPolyfills.MEDIA_JS_INTERFACE)
+    }
+
+    private fun sanitizeHttpOrigin(rawOrigin: String?): String? {
+        if (rawOrigin.isNullOrBlank()) return null
+        return runCatching {
+            val uri = Uri.parse(rawOrigin.trim())
+            val scheme = uri.scheme?.lowercase() ?: return null
+            if (scheme != "http" && scheme != "https") return null
+            val host = uri.host?.lowercase() ?: return null
+            if (host.isEmpty()) return null
+            "$scheme://$host" + if (uri.port != -1) ":${uri.port}" else ""
+        }.getOrNull()
+    }
+
+    private fun syncPolyfillDocumentStartScript(tabId: String, webView: WebView) {
+        polyfillScriptHandlers.remove(tabId)?.let { runCatching { it.remove() } }
+        if (!WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) return
+        val combined = WebPolyfills.NOTIFICATION_POLYFILL_SCRIPT + "\n;\n" + WebPolyfills.MEDIA_TRACKER_SCRIPT
+        runCatching {
+            WebViewCompat.addDocumentStartJavaScript(webView, combined, setOf("*"))
+        }.getOrNull()?.let { handler ->
+            polyfillScriptHandlers[tabId] = handler
         }
     }
 
@@ -1117,11 +1300,14 @@ class MainActivity : AppCompatActivity() {
     }
 
     @SuppressLint("SetJavaScriptEnabled")
+    @Suppress("DEPRECATION")
     private fun applyWebSettings(webView: WebView, tab: BrowserTab) {
         webView.settings.apply {
             javaScriptEnabled = app.prefs.javascriptEnabled
             domStorageEnabled = true
             databaseEnabled = !tab.isIncognito
+            setGeolocationEnabled(true)
+            mediaPlaybackRequiresUserGesture = false
             allowFileAccess = false
             builtInZoomControls = true
             displayZoomControls = false
@@ -1150,6 +1336,13 @@ class MainActivity : AppCompatActivity() {
         if (!supported) {
             Toast.makeText(this, "Unsupported download URL", Toast.LENGTH_SHORT).show()
             return
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            !HeliumNotificationHelper.hasNotificationPermission(this) &&
+            !askedNotificationPermissionOnce
+        ) {
+            askedNotificationPermissionOnce = true
+            ensureRuntimePermissions(listOf(Manifest.permission.POST_NOTIFICATIONS)) {}
         }
         runCatching {
             val fileName = suggestedFileName?.takeIf { it.isNotBlank() }
@@ -1185,17 +1378,10 @@ class MainActivity : AppCompatActivity() {
         if (tab.isIncognito) {
             binding.etOmnibox.setTextColor(Color.parseColor("#E3E3E3"))
             binding.etOmnibox.setHintTextColor(Color.parseColor("#9E9E9E"))
-            binding.btnReloadStop.setColorFilter(Color.parseColor("#9E9E9E"))
         } else {
             binding.etOmnibox.setTextColor(getColor(R.color.helium_text_primary))
             binding.etOmnibox.setHintTextColor(getColor(R.color.helium_text_secondary))
-            binding.btnReloadStop.setColorFilter(getColor(R.color.helium_text_secondary))
         }
-        binding.btnReloadStop.visibility = if (tab.isHomePage) View.GONE else View.VISIBLE
-        binding.btnBookmark.visibility = if (tab.isHomePage) View.GONE else View.VISIBLE
-        binding.btnReloadStop.setImageResource(
-            if (isPageLoading) R.drawable.ic_close else R.drawable.ic_refresh
-        )
 
         val isHttps = tab.url.startsWith("https://", ignoreCase = true)
         when {
@@ -1218,7 +1404,6 @@ class MainActivity : AppCompatActivity() {
         if (!binding.etOmnibox.hasFocus()) {
             renderOmniboxUnfocused(tab)
         }
-        updateBookmarkIcon(tab)
         updateBlockBadge(tab)
     }
 
@@ -1230,14 +1415,32 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun updateBookmarkIcon(tab: BrowserTab) {
-        val bookmarked = !tab.isHomePage && app.database.isBookmarked(tab.url)
-        binding.btnBookmark.setImageResource(
-            if (bookmarked) R.drawable.ic_star_filled else R.drawable.ic_star_outline
-        )
-        binding.btnBookmark.setColorFilter(
-            getColor(if (bookmarked) R.color.helium_blue_light else R.color.helium_text_secondary)
-        )
+    private fun toggleCurrentBookmark() {
+        val tab = app.tabManager.getActiveTab() ?: return
+        if (tab.isHomePage) {
+            Toast.makeText(this, "Open a webpage to bookmark it", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val added = app.database.toggleBookmark(tab.title, tab.url)
+        Toast.makeText(
+            this,
+            if (added) "Bookmarked" else "Removed from bookmarks",
+            Toast.LENGTH_SHORT
+        ).show()
+    }
+
+    private fun reloadOrStopCurrentTab() {
+        val tab = app.tabManager.getActiveTab() ?: return
+        if (tab.isHomePage) {
+            refreshHomeView()
+            return
+        }
+        val wv = app.tabManager.activeWebView ?: return
+        if (isPageLoading) {
+            wv.stopLoading()
+        } else {
+            wv.reload()
+        }
     }
 
     private fun updateBlockBadge(tab: BrowserTab) {
@@ -1245,12 +1448,6 @@ class MainActivity : AppCompatActivity() {
         val shieldActive = app.blockEngine.globalEnabled && (host == null || !app.blockEngine.isSiteDisabled(host))
         binding.ivShieldIcon.clearColorFilter()
         binding.ivShieldIcon.alpha = if (shieldActive) 1f else 0.42f
-        if (tab.blockedCount > 0 && shieldActive) {
-            binding.tvBlockBadge.visibility = View.VISIBLE
-            binding.tvBlockBadge.text = if (tab.blockedCount > 99) "99+" else tab.blockedCount.toString()
-        } else {
-            binding.tvBlockBadge.visibility = View.GONE
-        }
     }
 
     private fun captureActiveTabThumbnail() {
@@ -1448,34 +1645,52 @@ class MainActivity : AppCompatActivity() {
         val origin = request.origin?.toString().orEmpty()
         val host = app.services.formatCleanDomain(origin).ifBlank { origin }
         val requestedResources = request.resources ?: emptyArray()
-        val mappedTypes = mutableListOf<SitePermissionType>()
-        val androidPerms = mutableListOf<String>()
+        val resourceToType = mutableListOf<Pair<String, SitePermissionType>>()
 
         for (res in requestedResources) {
             when (res) {
                 PermissionRequest.RESOURCE_VIDEO_CAPTURE -> {
-                    mappedTypes.add(SitePermissionType.CAMERA)
-                    androidPerms.add(Manifest.permission.CAMERA)
+                    resourceToType.add(res to SitePermissionType.CAMERA)
                 }
                 PermissionRequest.RESOURCE_AUDIO_CAPTURE -> {
-                    mappedTypes.add(SitePermissionType.MICROPHONE)
-                    androidPerms.add(Manifest.permission.RECORD_AUDIO)
+                    resourceToType.add(res to SitePermissionType.MICROPHONE)
                 }
                 PermissionRequest.RESOURCE_PROTECTED_MEDIA_ID -> {
-                    mappedTypes.add(SitePermissionType.PROTECTED_MEDIA)
+                    resourceToType.add(res to SitePermissionType.PROTECTED_MEDIA)
                 }
             }
         }
-        if (mappedTypes.isEmpty()) {
+        if (resourceToType.isEmpty()) {
             request.deny()
             return
         }
 
+        val mappedTypes = resourceToType.map { it.second }.distinct()
+        val androidPerms = mutableListOf<String>()
+        if (mappedTypes.contains(SitePermissionType.CAMERA)) androidPerms.add(Manifest.permission.CAMERA)
+        if (mappedTypes.contains(SitePermissionType.MICROPHONE)) androidPerms.add(Manifest.permission.RECORD_AUDIO)
+
+        val grantApprovedResources: () -> Unit = {
+            val allowedResources = resourceToType.filter { (_, type) ->
+                when (type) {
+                    SitePermissionType.CAMERA ->
+                        ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+                    SitePermissionType.MICROPHONE ->
+                        ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+                    else -> true
+                }
+            }.map { it.first }.toTypedArray()
+
+            if (allowedResources.isNotEmpty()) {
+                request.grant(allowedResources)
+            } else {
+                request.deny()
+            }
+        }
+
         val decisions = mappedTypes.map { app.sitePermissions.getDecision(origin, it) }
         if (decisions.all { it == PermissionDecision.ALLOW }) {
-            ensureRuntimePermissions(androidPerms) { granted ->
-                if (granted) request.grant(requestedResources) else request.deny()
-            }
+            ensureRuntimePermissions(androidPerms) { _ -> grantApprovedResources() }
             return
         }
         if (decisions.any { it == PermissionDecision.DENY }) {
@@ -1489,9 +1704,7 @@ class MainActivity : AppCompatActivity() {
             .setMessage(permNames)
             .setPositiveButton("Allow") { _, _ ->
                 mappedTypes.forEach { app.sitePermissions.setDecision(origin, it, PermissionDecision.ALLOW) }
-                ensureRuntimePermissions(androidPerms) { granted ->
-                    if (granted) request.grant(requestedResources) else request.deny()
-                }
+                ensureRuntimePermissions(androidPerms) { _ -> grantApprovedResources() }
             }
             .setNegativeButton("Block") { _, _ ->
                 mappedTypes.forEach { app.sitePermissions.setDecision(origin, it, PermissionDecision.DENY) }
@@ -1508,7 +1721,7 @@ class MainActivity : AppCompatActivity() {
 
         when (decision) {
             PermissionDecision.ALLOW -> {
-                ensureRuntimePermissions(locationPerms) { granted ->
+                ensureLocationPermissions(locationPerms) { granted ->
                     callback.invoke(origin, granted, true)
                 }
             }
@@ -1519,7 +1732,7 @@ class MainActivity : AppCompatActivity() {
                     .setMessage("Allow this site to access your device location?")
                     .setPositiveButton("Allow") { _, _ ->
                         app.sitePermissions.setDecision(origin, SitePermissionType.LOCATION, PermissionDecision.ALLOW)
-                        ensureRuntimePermissions(locationPerms) { granted ->
+                        ensureLocationPermissions(locationPerms) { granted ->
                             callback.invoke(origin, granted, true)
                         }
                     }
@@ -1533,16 +1746,72 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun ensureLocationPermissions(locationPerms: List<String>, onResult: (Boolean) -> Unit) {
+        val hasAny = locationPerms.any {
+            ContextCompat.checkSelfPermission(this, it) == PackageManager.PERMISSION_GRANTED
+        }
+        if (hasAny) {
+            onResult(true)
+            return
+        }
+        ensureRuntimePermissions(locationPerms) {
+            val grantedAny = locationPerms.any {
+                ContextCompat.checkSelfPermission(this, it) == PackageManager.PERMISSION_GRANTED
+            }
+            onResult(grantedAny)
+        }
+    }
+
+    private fun ensureNotificationPermission(onResult: (Boolean) -> Unit) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+            onResult(HeliumNotificationHelper.hasNotificationPermission(this))
+            return
+        }
+        ensureRuntimePermissions(listOf(Manifest.permission.POST_NOTIFICATIONS), onResult)
+    }
+
     private fun ensureRuntimePermissions(permissions: List<String>, onResult: (Boolean) -> Unit) {
-        val missing = permissions.filter {
+        val missing = permissions.distinct().filter {
             ContextCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED
         }
         if (missing.isEmpty()) {
             onResult(true)
             return
         }
-        pendingRuntimePermissionCallback = onResult
-        runtimePermissionLauncher.launch(missing.toTypedArray())
+        runtimePermissionQueue.addLast(missing to onResult)
+        processNextRuntimePermission()
+    }
+
+    private fun processNextRuntimePermission() {
+        if (activeRuntimePermissionRequest != null) return
+        val next = runtimePermissionQueue.removeFirstOrNull() ?: return
+        activeRuntimePermissionRequest = next
+        runtimePermissionLauncher.launch(next.first.toTypedArray())
+    }
+
+    private fun showOpenAppSettingsDialog(permissions: List<String>) {
+        val labels = permissions.mapNotNull {
+            when (it) {
+                Manifest.permission.CAMERA -> "Camera"
+                Manifest.permission.RECORD_AUDIO -> "Microphone"
+                Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION -> "Location"
+                else -> null
+            }
+        }.distinct().joinToString(", ")
+        if (labels.isEmpty()) return
+        MaterialAlertDialogBuilder(this)
+            .setTitle("Permission disabled in Android")
+            .setMessage("To let websites use $labels, enable it in Helium's Android app settings.")
+            .setPositiveButton("App Settings") { _, _ ->
+                runCatching {
+                    val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                        data = Uri.fromParts("package", packageName, null)
+                    }
+                    startActivity(intent)
+                }
+            }
+            .setNegativeButton("Not now", null)
+            .show()
     }
 
     private fun exitFullscreenVideo() {
@@ -1567,7 +1836,7 @@ class MainActivity : AppCompatActivity() {
                 activateCurrentTab(initialLoad = false)
             },
             onCloseTab = { tabId ->
-                removeYoutubeScriptHandler(tabId)
+                clearTabScriptsAndMedia(tabId)
                 loadingTabIds.remove(tabId)
                 app.tabManager.closeTab(
                     tabId = tabId,
@@ -1615,10 +1884,15 @@ class MainActivity : AppCompatActivity() {
         menuBinding.menuQuickBookmark.setImageResource(
             if (isBookmarked) R.drawable.ic_star_filled else R.drawable.ic_star_outline
         )
+        menuBinding.menuQuickBookmark.setColorFilter(
+            getColor(if (isBookmarked) R.color.helium_blue_light else R.color.helium_text_primary)
+        )
+        menuBinding.menuQuickBookmark.alpha = if (tab.isHomePage) 0.45f else 1f
         menuBinding.menuQuickBookmark.setOnClickListener {
             dialog.dismiss()
-            binding.btnBookmark.performClick()
+            toggleCurrentBookmark()
         }
+        menuBinding.menuQuickDownload.alpha = if (tab.isHomePage) 0.45f else 1f
         menuBinding.menuQuickDownload.setOnClickListener {
             dialog.dismiss()
             if (tab.isHomePage) {
@@ -1631,9 +1905,12 @@ class MainActivity : AppCompatActivity() {
             dialog.dismiss()
             HeliumPanels.showSecurityInfoDialog(this, app, tab) { openSettings() }
         }
+        menuBinding.menuQuickReload.setImageResource(
+            if (isPageLoading) R.drawable.ic_close else R.drawable.ic_refresh
+        )
         menuBinding.menuQuickReload.setOnClickListener {
             dialog.dismiss()
-            binding.btnReloadStop.performClick()
+            reloadOrStopCurrentTab()
         }
 
         // Main menu items
@@ -1797,7 +2074,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onPause() {
-        if (customFullscreenView == null) {
+        if (customFullscreenView == null && !isMediaPlaying) {
             app.tabManager.activeWebView?.onPause()
         }
         app.blockEngine.persistStats()
@@ -1805,13 +2082,21 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        HeliumNotificationHelper.mediaActionListener = null
         if (customFullscreenView != null) {
             exitFullscreenVideo()
         }
+        HeliumNotificationHelper.cancelMediaNotification(this)
+        isMediaPlaying = false
+        mediaPlayingTabId = null
         youtubeScriptHandlers.values.forEach { handler ->
             runCatching { handler.remove() }
         }
         youtubeScriptHandlers.clear()
+        polyfillScriptHandlers.values.forEach { handler ->
+            runCatching { handler.remove() }
+        }
+        polyfillScriptHandlers.clear()
         loadingTabIds.clear()
         if (::binding.isInitialized) {
             app.tabManager.destroyAllWebViews { wv ->
@@ -1827,7 +2112,9 @@ class MainActivity : AppCompatActivity() {
         private val YOUTUBE_ORIGIN_RULES = setOf(
             "https://*.youtube.com",
             "https://youtube.com",
-            "https://*.youtube-nocookie.com"
+            "https://*.youtube-nocookie.com",
+            "https://youtu.be",
+            "https://*.youtu.be"
         )
     }
 }

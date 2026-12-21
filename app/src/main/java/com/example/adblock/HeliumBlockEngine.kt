@@ -354,20 +354,25 @@ class HeliumBlockEngine(private val context: Context) {
 
     private fun isYoutubeAdRequest(lowerUrl: String, reqHost: String): Boolean {
         if (reqHost == "ad.youtube.com" || reqHost == "ads.youtube.com" ||
-            reqHost == "static.doubleclick.net" || reqHost == "s0.2mdn.net"
+            reqHost == "static.doubleclick.net" || reqHost == "s0.2mdn.net" ||
+            reqHost == "googleads.g.doubleclick.net" || reqHost == "pubads.g.doubleclick.net" ||
+            reqHost == "ad.doubleclick.net" || reqHost == "adservice.google.com" ||
+            reqHost == "tpc.googlesyndication.com" || reqHost == "pagead2.googlesyndication.com"
         ) {
             return true
         }
         if (reqHost.endsWith("youtube.com") || reqHost.endsWith("youtube-nocookie.com")) {
             return lowerUrl.contains("/api/stats/ads") ||
                 lowerUrl.contains("/pagead/") ||
+                lowerUrl.contains("/ptracking") ||
+                lowerUrl.contains("/pcs/activeview") ||
                 lowerUrl.contains("/get_midroll_") ||
                 lowerUrl.contains("/youtubei/v1/player/ad_break") ||
                 (lowerUrl.contains("/error_204?") && lowerUrl.contains("ad_"))
         }
         // Do NOT block googlevideo.com/videoplayback URLs — parameters like &oad= or &ctier=l
         // can appear on real video streams and blocking them causes black screens.
-        // Ads are prevented cleanly via Brave-style JSON pruning before playback starts.
+        // Ads are prevented cleanly via Brave/uBlock-style JSON pruning before playback starts.
         return false
     }
 
@@ -392,14 +397,15 @@ class HeliumBlockEngine(private val context: Context) {
                   if (!root) return;
                   var st = document.createElement('style');
                   st.id = AD_STYLE_ID;
-                  // Brave/uBO-style cosmetic hiding: remove feed/banner/companion ads ONLY.
-                  // Never hide .ytp-ad-module or .ytp-ad-player-overlay so skip controls stay usable.
                   st.textContent = [
                     'ytm-promoted-sparkles-web-renderer',
+                    'ytm-promoted-sparkles-text-search-renderer',
                     'ytm-promoted-video-renderer',
                     'ytm-companion-slot-renderer',
                     'ytm-ad-slot-renderer',
                     'ytm-statement-banner-renderer',
+                    'ytm-in-feed-ad-layout-renderer',
+                    'ytm-reel-multi-format-link-renderer',
                     'ytd-ad-slot-renderer',
                     'ytd-promoted-video-renderer',
                     'ytd-display-ad-renderer',
@@ -407,12 +413,16 @@ class HeliumBlockEngine(private val context: Context) {
                     'ytd-banner-promo-renderer',
                     'ytd-statement-banner-renderer',
                     'ytd-promoted-sparkles-web-renderer',
+                    'ytd-compact-promoted-video-renderer',
                     'ytd-engagement-panel-section-list-renderer[target-id="engagement-panel-ads"]',
+                    'ytd-enforcement-message-view-model',
                     'ad-slot-renderer',
                     '#masthead-ad',
                     '#player-ads',
                     '.ytp-ad-overlay-container',
-                    '.ytp-ad-action-interstitial'
+                    '.ytp-ad-action-interstitial',
+                    '.ytp-ad-image-overlay',
+                    '.ytp-featured-product'
                   ].join(',') + '{display:none!important;visibility:hidden!important;height:0!important;min-height:0!important;}';
                   root.appendChild(st);
                 };
@@ -421,10 +431,58 @@ class HeliumBlockEngine(private val context: Context) {
                   document.addEventListener('DOMContentLoaded', injectCss, { once: true });
                 }
 
-                // Prune YouTube ad metadata cleanly (Brave json-prune approach)
-                var pruneAds = function(obj) {
-                  var changed = false;
+                // Ad renderer keys to strip from feed/list arrays
+                var AD_RENDERER_KEYS = [
+                  'adSlotRenderer',
+                  'promotedSparklesWebRenderer',
+                  'promotedSparklesTextSearchRenderer',
+                  'promotedVideoRenderer',
+                  'inFeedAdLayoutRenderer',
+                  'displayAdRenderer',
+                  'bannerPromoRenderer',
+                  'statementBannerRenderer',
+                  'compactPromotedItemRenderer',
+                  'compactPromotedVideoRenderer',
+                  'playerLegacyDesktopYpcOfferRenderer'
+                ];
+
+                var isAdItem = function(item) {
+                  if (!item || typeof item !== 'object') return false;
+                  for (var k = 0; k < AD_RENDERER_KEYS.length; k++) {
+                    if (AD_RENDERER_KEYS[k] in item) return true;
+                  }
+                  if (item.richItemRenderer && item.richItemRenderer.content &&
+                      item.richItemRenderer.content.adSlotRenderer) {
+                    return true;
+                  }
+                  return false;
+                };
+
+                // Deep Brave/uBO-style JSON pruner (max depth 10, cycle-safe)
+                var pruneAds = function(obj, depth, seen) {
                   if (!obj || typeof obj !== 'object') return false;
+                  depth = depth || 0;
+                  if (depth > 10) return false;
+                  if (!seen) seen = (typeof WeakSet === 'function') ? new WeakSet() : null;
+                  if (seen) {
+                    if (seen.has(obj)) return false;
+                    seen.add(obj);
+                  }
+                  var changed = false;
+
+                  if (Array.isArray(obj)) {
+                    for (var i = obj.length - 1; i >= 0; i--) {
+                      var el = obj[i];
+                      if (isAdItem(el)) {
+                        obj.splice(i, 1);
+                        changed = true;
+                      } else if (el && typeof el === 'object') {
+                        if (pruneAds(el, depth + 1, seen)) changed = true;
+                      }
+                    }
+                    return changed;
+                  }
+
                   if (Array.isArray(obj.adPlacements) && obj.adPlacements.length > 0) {
                     obj.adPlacements = [];
                     changed = true;
@@ -441,54 +499,148 @@ class HeliumBlockEngine(private val context: Context) {
                     delete obj.adBreakHeartbeatParams;
                     changed = true;
                   }
+                  if ('adBreakParams' in obj) {
+                    delete obj.adBreakParams;
+                    changed = true;
+                  }
+                  if ('ssapConfig' in obj) {
+                    delete obj.ssapConfig;
+                    changed = true;
+                  }
+                  if ('daiConfig' in obj) {
+                    delete obj.daiConfig;
+                    changed = true;
+                  }
                   if (obj.auxiliaryUi && obj.auxiliaryUi.messageRenderers &&
                       obj.auxiliaryUi.messageRenderers.bkaEnforcementMessageViewModel) {
                     delete obj.auxiliaryUi.messageRenderers.bkaEnforcementMessageViewModel;
                     changed = true;
                   }
-                  if (obj.playerResponse && typeof obj.playerResponse === 'object') {
-                    if (pruneAds(obj.playerResponse)) changed = true;
+                  if (obj.playerConfig && obj.playerConfig.adConfig) {
+                    delete obj.playerConfig.adConfig;
+                    changed = true;
+                  }
+
+                  // Recurse only into known player/content containers for speed
+                  var childKeys = [
+                    'playerResponse',
+                    'raw_player_response',
+                    'args',
+                    'contents',
+                    'twoColumnWatchNextResults',
+                    'singleColumnWatchNextResults',
+                    'results',
+                    'sectionListRenderer',
+                    'itemSectionRenderer',
+                    'richGridRenderer',
+                    'onResponseReceivedEndpoints',
+                    'onResponseReceivedActions',
+                    'appendContinuationItemsAction',
+                    'engagementPanels',
+                    'entries',
+                    'reelWatchEndpoint'
+                  ];
+                  for (var c = 0; c < childKeys.length; c++) {
+                    var key = childKeys[c];
+                    var child = obj[key];
+                    if (child && typeof child === 'object') {
+                      if (pruneAds(child, depth + 1, seen)) changed = true;
+                    }
                   }
                   return changed;
                 };
 
-                // Trap window.ytInitialPlayerResponse assignment so SSR ads are pruned before player reads it
+                var looksLikeAdPayload = function(txt) {
+                  return txt && txt.length > 40 && (
+                    txt.indexOf('"adPlacements"') !== -1 ||
+                    txt.indexOf('"playerAds"') !== -1 ||
+                    txt.indexOf('"adSlots"') !== -1 ||
+                    txt.indexOf('"adBreakHeartbeatParams"') !== -1 ||
+                    txt.indexOf('"adSlotRenderer"') !== -1 ||
+                    txt.indexOf('"bkaEnforcementMessageViewModel"') !== -1 ||
+                    txt.indexOf('"promotedVideoRenderer"') !== -1 ||
+                    txt.indexOf('"promotedSparklesWebRenderer"') !== -1
+                  );
+                };
+
+                var isYtApiUrl = function(url) {
+                  if (!url) return false;
+                  return url.indexOf('/youtubei/v1/player') !== -1 ||
+                    url.indexOf('/youtubei/v1/next') !== -1 ||
+                    url.indexOf('/youtubei/v1/browse') !== -1 ||
+                    url.indexOf('/youtubei/v1/search') !== -1 ||
+                    url.indexOf('/youtubei/v1/reel/') !== -1 ||
+                    url.indexOf('/get_midroll_info') !== -1;
+                };
+
+                // 1. Hook JSON.parse so inline SSR & dynamic player configs are pruned immediately
+                if (!window.__heliumYtJsonHooked) {
+                  window.__heliumYtJsonHooked = true;
+                  var origParse = JSON.parse;
+                  JSON.parse = function() {
+                    var result = origParse.apply(this, arguments);
+                    try {
+                      if (result && typeof result === 'object' &&
+                          (Array.isArray(result.adPlacements) ||
+                           Array.isArray(result.playerAds) ||
+                           Array.isArray(result.adSlots) ||
+                           'adBreakHeartbeatParams' in result ||
+                           (result.playerResponse && typeof result.playerResponse === 'object') ||
+                           (result.contents && typeof result.contents === 'object'))) {
+                        pruneAds(result, 0, null);
+                      }
+                    } catch(e) {}
+                    return result;
+                  };
+                }
+
+                // 2. Trap window.ytInitialPlayerResponse & window.ytInitialData assignments
                 if (!window.__heliumYtInitHooked) {
                   window.__heliumYtInitHooked = true;
                   var initialPr = window.ytInitialPlayerResponse;
-                  if (initialPr && typeof initialPr === 'object') {
-                    pruneAds(initialPr);
-                  }
+                  if (initialPr && typeof initialPr === 'object') pruneAds(initialPr, 0, null);
                   try {
                     Object.defineProperty(window, 'ytInitialPlayerResponse', {
                       configurable: true,
                       enumerable: true,
                       get: function() { return initialPr; },
                       set: function(val) {
-                        if (val && typeof val === 'object') pruneAds(val);
+                        if (val && typeof val === 'object') pruneAds(val, 0, null);
                         initialPr = val;
                       }
                     });
                   } catch(e) {}
 
                   var initialData = window.ytInitialData;
-                  if (initialData && typeof initialData === 'object') {
-                    pruneAds(initialData);
-                  }
+                  if (initialData && typeof initialData === 'object') pruneAds(initialData, 0, null);
                   try {
                     Object.defineProperty(window, 'ytInitialData', {
                       configurable: true,
                       enumerable: true,
                       get: function() { return initialData; },
                       set: function(val) {
-                        if (val && typeof val === 'object') pruneAds(val);
+                        if (val && typeof val === 'object') pruneAds(val, 0, null);
                         initialData = val;
                       }
                     });
                   } catch(e) {}
                 }
 
-                // Header-safe fetch pruner for SPA navigation (/youtubei/v1/player & /next)
+                // 3. Prune Response.prototype.json() cleanly
+                if (!window.__heliumYtRespJsonHooked && typeof Response !== 'undefined' && Response.prototype.json) {
+                  window.__heliumYtRespJsonHooked = true;
+                  var origJson = Response.prototype.json;
+                  Response.prototype.json = function() {
+                    return origJson.apply(this, arguments).then(function(data) {
+                      try {
+                        if (data && typeof data === 'object') pruneAds(data, 0, null);
+                      } catch(e) {}
+                      return data;
+                    });
+                  };
+                }
+
+                // 4. Header-safe fetch pruner for SPA navigation
                 if (!window.__heliumYtFetchHooked && typeof window.fetch === 'function') {
                   window.__heliumYtFetchHooked = true;
                   var origFetch = window.fetch;
@@ -498,9 +650,7 @@ class HeliumBlockEngine(private val context: Context) {
                     try {
                       reqUrl = (typeof args[0] === 'string') ? args[0] : (args[0] && args[0].url) || '';
                     } catch(e) {}
-                    var shouldInspect = reqUrl.indexOf('/youtubei/v1/player') !== -1 ||
-                      reqUrl.indexOf('/youtubei/v1/next') !== -1;
-                    if (!shouldInspect) {
+                    if (!isYtApiUrl(reqUrl)) {
                       return origFetch.apply(this, args);
                     }
                     return origFetch.apply(this, args).then(function(resp) {
@@ -510,8 +660,9 @@ class HeliumBlockEngine(private val context: Context) {
                       if (ctype.indexOf('json') === -1) return resp;
                       return resp.clone().text().then(function(txt) {
                         try {
+                          if (!looksLikeAdPayload(txt)) return resp;
                           var data = JSON.parse(txt);
-                          if (!pruneAds(data)) return resp;
+                          if (!pruneAds(data, 0, null)) return resp;
                           var safeHeaders = new Headers(resp.headers);
                           safeHeaders.delete('content-encoding');
                           safeHeaders.delete('content-length');
@@ -529,51 +680,47 @@ class HeliumBlockEngine(private val context: Context) {
                   };
                 }
 
-                // Safe fallback controller: click real skip buttons and gently speed up VERIFIED short ads only.
-                // Never jump currentTime = duration on unverified videos (prevents black screen & video skipping).
-                if (!window.__heliumYtSkipTimer) {
-                  var savedMute = null;
-                  var savedRate = null;
-                  var isConfirmedAdPlaying = function(player, video) {
-                    if (!player || !video) return false;
-                    var hasAdClass = player.classList.contains('ad-showing') ||
-                      player.classList.contains('ad-interrupting');
-                    if (!hasAdClass) return false;
-                    var hasAdUi = !!player.querySelector(
-                      '.ytp-ad-player-overlay, .ytp-ad-player-overlay-layout, .ytp-ad-text, ' +
-                      '.ytp-ad-preview-container, .ytp-ad-simple-ad-badge, ' +
-                      '.ytp-skip-ad-button, .ytp-ad-skip-button, .ytp-ad-skip-button-modern'
-                    );
-                    if (!hasAdUi) return false;
-                    return isFinite(video.duration) && video.duration > 0 && video.duration <= 180;
+                // 5. XMLHttpRequest pruner for mobile YouTube XHR calls
+                if (!window.__heliumYtXhrHooked && typeof XMLHttpRequest !== 'undefined') {
+                  window.__heliumYtXhrHooked = true;
+                  var origOpen = XMLHttpRequest.prototype.open;
+                  XMLHttpRequest.prototype.open = function(method, url) {
+                    try { this.__heliumUrl = String(url || ''); } catch(e) {}
+                    return origOpen.apply(this, arguments);
                   };
+                  var textDesc = Object.getOwnPropertyDescriptor(XMLHttpRequest.prototype, 'responseText');
+                  if (textDesc && textDesc.get) {
+                    Object.defineProperty(XMLHttpRequest.prototype, 'responseText', {
+                      configurable: true,
+                      get: function() {
+                        var raw = textDesc.get.call(this);
+                        try {
+                          if (this.readyState === 4 && isYtApiUrl(this.__heliumUrl) && looksLikeAdPayload(raw)) {
+                            var obj = JSON.parse(raw);
+                            if (pruneAds(obj, 0, null)) return JSON.stringify(obj);
+                          }
+                        } catch(e) {}
+                        return raw;
+                      }
+                    });
+                  }
+                }
 
+                // 6. Clean fallback: click skip/close buttons only — NEVER fast-forward (playbackRate=16)
+                // and NEVER skip the user's real video.
+                if (!window.__heliumYtSkipTimer) {
                   window.__heliumYtSkipTimer = setInterval(function() {
                     try {
                       var skipBtns = document.querySelectorAll(
                         '.ytp-ad-skip-button, .ytp-skip-ad-button, .ytp-ad-skip-button-modern, ' +
-                        '.ytp-ad-skip-button-slot button, .ytp-ad-overlay-close-button'
+                        '.ytp-ad-skip-button-slot button, .ytp-ad-overlay-close-button, ' +
+                        'button[aria-label="Skip ad"], button[aria-label="Skip"]'
                       );
                       for (var i = 0; i < skipBtns.length; i++) {
                         try { skipBtns[i].click(); } catch(e) {}
                       }
-                      var player = document.querySelector('#movie_player, .html5-video-player');
-                      var video = player ? player.querySelector('video') : null;
-                      if (!player || !video) return;
-
-                      if (isConfirmedAdPlaying(player, video)) {
-                        if (savedMute === null) savedMute = video.muted;
-                        if (savedRate === null) savedRate = video.playbackRate || 1;
-                        video.muted = true;
-                        video.playbackRate = 16;
-                      } else if (savedMute !== null || savedRate !== null) {
-                        if (savedMute !== null) video.muted = savedMute;
-                        if (savedRate !== null) video.playbackRate = savedRate;
-                        savedMute = null;
-                        savedRate = null;
-                      }
                     } catch(e) {}
-                  }, 500);
+                  }, 400);
                 }
               } catch(e) {}
             })();

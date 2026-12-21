@@ -15,6 +15,7 @@ import androidx.core.content.FileProvider
 import com.example.data.BrowserDatabase
 import com.example.data.BrowserPreferences
 import com.example.data.DownloadEntry
+import com.example.notifications.HeliumNotificationHelper
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -78,6 +79,7 @@ class HeliumDownloadManager(
             status = DownloadEntry.STATUS_DOWNLOADING
         )
         refresh()
+        HeliumNotificationHelper.showDownloadProgress(context, entryId, fileName, 0L, 0L)
 
         val job = scope.launch {
             if (url.startsWith("data:", ignoreCase = true)) {
@@ -94,6 +96,7 @@ class HeliumDownloadManager(
     fun cancel(entryId: Long) {
         activeJobs.remove(entryId)?.cancel()
         database.updateDownloadStatus(entryId, DownloadEntry.STATUS_CANCELLED, null)
+        HeliumNotificationHelper.cancelDownloadNotification(context, entryId)
         refresh()
     }
 
@@ -115,6 +118,7 @@ class HeliumDownloadManager(
     fun delete(entryId: Long) {
         activeJobs.remove(entryId)?.cancel()
         database.deleteDownload(entryId)
+        HeliumNotificationHelper.cancelDownloadNotification(context, entryId)
         refresh()
     }
 
@@ -150,8 +154,15 @@ class HeliumDownloadManager(
             target.onComplete()
             database.updateDownloadProgress(id, bytes.size.toLong(), bytes.size.toLong(), DownloadEntry.STATUS_COMPLETED)
             database.updateDownloadStatus(id, DownloadEntry.STATUS_COMPLETED, target.uri.toString())
+            val finished = database.getDownloads().firstOrNull { it.id == id }
+            if (finished != null) {
+                HeliumNotificationHelper.showDownloadFinished(context, finished, buildOpenIntent(finished))
+            }
         } catch (_: Exception) {
             database.updateDownloadStatus(id, DownloadEntry.STATUS_FAILED, null)
+            database.getDownloads().firstOrNull { it.id == id }?.let {
+                HeliumNotificationHelper.showDownloadFinished(context, it, null)
+            }
         } finally {
             refresh()
         }
@@ -175,6 +186,9 @@ class HeliumDownloadManager(
             }
             if (conn.responseCode !in 200..299) {
                 database.updateDownloadStatus(id, DownloadEntry.STATUS_FAILED, null)
+                database.getDownloads().firstOrNull { it.id == id }?.let {
+                    HeliumNotificationHelper.showDownloadFinished(context, it, null)
+                }
                 refresh()
                 return
             }
@@ -182,9 +196,11 @@ class HeliumDownloadManager(
             val total = conn.contentLengthLong.coerceAtLeast(0L)
             val finalMime = conn.contentType?.substringBefore(';')?.trim()?.takeIf { it.isNotBlank() } ?: mimeType
             target = openOutputTarget(fileName, finalMime)
+            HeliumNotificationHelper.showDownloadProgress(context, id, fileName, 0L, total)
 
             var downloaded = 0L
             var lastEmit = 0L
+            var lastNotif = 0L
             conn.inputStream.use { input ->
                 target.stream.use { out ->
                     val buffer = ByteArray(16 * 1024)
@@ -202,6 +218,10 @@ class HeliumDownloadManager(
                             database.updateDownloadProgress(id, downloaded, total, DownloadEntry.STATUS_DOWNLOADING)
                             refresh()
                         }
+                        if (now - lastNotif > 550L) {
+                            lastNotif = now
+                            HeliumNotificationHelper.showDownloadProgress(context, id, fileName, downloaded, total)
+                        }
                     }
                     out.flush()
                 }
@@ -209,15 +229,23 @@ class HeliumDownloadManager(
             target.onComplete()
             database.updateDownloadProgress(id, downloaded, if (total > 0) total else downloaded, DownloadEntry.STATUS_COMPLETED)
             database.updateDownloadStatus(id, DownloadEntry.STATUS_COMPLETED, target.uri.toString())
+            database.getDownloads().firstOrNull { it.id == id }?.let {
+                HeliumNotificationHelper.showDownloadFinished(context, it, buildOpenIntent(it))
+            }
         } catch (_: kotlinx.coroutines.CancellationException) {
             target?.onCancel()
             database.updateDownloadStatus(id, DownloadEntry.STATUS_CANCELLED, null)
+            HeliumNotificationHelper.cancelDownloadNotification(context, id)
         } catch (_: InterruptedException) {
             target?.onCancel()
             database.updateDownloadStatus(id, DownloadEntry.STATUS_CANCELLED, null)
+            HeliumNotificationHelper.cancelDownloadNotification(context, id)
         } catch (_: Exception) {
             target?.onCancel()
             database.updateDownloadStatus(id, DownloadEntry.STATUS_FAILED, null)
+            database.getDownloads().firstOrNull { it.id == id }?.let {
+                HeliumNotificationHelper.showDownloadFinished(context, it, null)
+            }
         } finally {
             conn?.disconnect()
             refresh()

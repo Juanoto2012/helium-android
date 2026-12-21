@@ -119,13 +119,49 @@ jobs:
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
         run: |
           KEYSTORE_FILE="${RUNNER_TEMP}/helium-release.jks"
-          printf '%s' "$KEYSTORE_BASE64" | tr -d '\r\n ' | base64 --decode > "$KEYSTORE_FILE"
+          KEYSTORE_PATH="$KEYSTORE_FILE" python3 -c '
+          import base64, os, pathlib, re
+
+          raw = os.environ.get("KEYSTORE_BASE64", "")
+          # Remove UTF-8 BOM, PEM/certutil headers, accidental surrounding quotes, and all whitespace
+          raw = raw.lstrip("\ufeff")
+          lines = [ln for ln in raw.splitlines() if not ln.strip().startswith("-----")]
+          cleaned = re.sub(r"\s+", "", "".join(lines)).strip("\"\x27")
+
+          # Support URL-safe base64 and restore missing padding
+          if "-" in cleaned or "_" in cleaned:
+              cleaned = cleaned.replace("-", "+").replace("_", "/")
+          padding = len(cleaned) % 4
+          if padding:
+              cleaned += "=" * (4 - padding)
+
+          try:
+              data = base64.b64decode(cleaned, validate=True)
+          except Exception as exc:
+              raise SystemExit(
+                  f"::error::KEYSTORE_BASE64 is not valid Base64 ({exc}). "
+                  f"Cleaned length={len(cleaned)}. "
+                  "Generate it with: base64 -w 0 your-keystore.jks (Linux) or "
+                  "[Convert]::ToBase64String([IO.File]::ReadAllBytes(\"your-keystore.jks\")) (PowerShell)."
+              )
+
+          if len(data) < 100:
+              raise SystemExit(
+                  f"::error::Decoded keystore is too small ({len(data)} bytes). "
+                  "Make sure KEYSTORE_BASE64 contains the entire .jks/.keystore file."
+              )
+
+          out = pathlib.Path(os.environ["KEYSTORE_PATH"])
+          out.write_bytes(data)
+          print(f"Decoded release keystore successfully ({len(data)} bytes).")
+          '
           echo "KEYSTORE_PATH=${KEYSTORE_FILE}" >> "$GITHUB_ENV"
 
-          if [ -n "$KEY_ALIAS" ] && [ "$KEY_ALIAS" != "upload" ]; then
-            python3 -c '
+          CLEAN_ALIAS=$(printf '%s' "$KEY_ALIAS" | tr -d '\r\n')
+          if [ -n "$CLEAN_ALIAS" ] && [ "$CLEAN_ALIAS" != "upload" ]; then
+            CLEAN_ALIAS="$CLEAN_ALIAS" python3 -c '
           import os, pathlib, re
-          alias = os.environ["KEY_ALIAS"].replace("\\", "\\\\").replace("\"", "\\\"")
+          alias = os.environ["CLEAN_ALIAS"].strip().replace("\\", "\\\\").replace("\"", "\\\"")
           p = pathlib.Path("app/build.gradle.kts")
           text = p.read_text(encoding="utf-8")
           updated, count = re.subn(
@@ -141,11 +177,38 @@ jobs:
             echo "Applied custom KEY_ALIAS for this CI build."
           fi
 
+      - name: Verify keystore password & alias
+        env:
+          RAW_STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          RAW_KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+        run: |
+          export STORE_PASSWORD="$(printf '%s' "$RAW_STORE_PASSWORD" | tr -d '\r\n')"
+          CLEAN_ALIAS="$(printf '%s' "$RAW_KEY_ALIAS" | tr -d '\r\n')"
+          TARGET_ALIAS="${CLEAN_ALIAS:-upload}"
+
+          if ! keytool -list -keystore "$KEYSTORE_PATH" -storepass:env STORE_PASSWORD >/dev/null 2>&1; then
+            echo "::error::Could not unlock helium-release.jks with STORE_PASSWORD. Verify that STORE_PASSWORD and KEYSTORE_BASE64 belong to the same keystore and have no extra spaces or typos."
+            exit 1
+          fi
+
+          if ! keytool -list -keystore "$KEYSTORE_PATH" -alias "$TARGET_ALIAS" -storepass:env STORE_PASSWORD >/dev/null 2>&1; then
+            echo "::error::Keystore unlocked successfully, but the configured KEY_ALIAS was not found in helium-release.jks."
+            exit 1
+          fi
+
+          echo "Verified keystore password and alias successfully."
+
       - name: Build signed release APK
         env:
-          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
-          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD || secrets.STORE_PASSWORD }}
+          RAW_STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          RAW_KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
+          export STORE_PASSWORD="$(printf '%s' "$RAW_STORE_PASSWORD" | tr -d '\r\n')"
+          if [ -n "$(printf '%s' "$RAW_KEY_PASSWORD" | tr -d '\r\n')" ]; then
+            export KEY_PASSWORD="$(printf '%s' "$RAW_KEY_PASSWORD" | tr -d '\r\n')"
+          else
+            export KEY_PASSWORD="$STORE_PASSWORD"
+          fi
           chmod +x gradlew
           ./gradlew :app:assembleRelease --no-daemon
 

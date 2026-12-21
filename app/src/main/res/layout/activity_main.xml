@@ -20,8 +20,8 @@
         android:background="@color/helium_surface"
         android:gravity="center_vertical"
         android:orientation="horizontal"
-        android:paddingStart="10dp"
-        android:paddingEnd="2dp">
+        android:paddingStart="12dp"
+        android:paddingEnd="4dp">
 
         <!-- Spacious Rounded Pill Omnibox (#2D2D2D, 40dp visual height inside 48dp container) -->
         <LinearLayout
@@ -56,36 +56,15 @@
                 android:importantForAutofill="no"
                 android:inputType="textUri|textNoSuggestions"
                 android:maxLines="1"
+                android:paddingEnd="14dp"
                 android:selectAllOnFocus="true"
                 android:singleLine="true"
                 android:textColor="@color/helium_text_primary"
                 android:textColorHint="@color/helium_text_secondary"
                 android:textSize="15sp" />
-
-            <ImageButton
-                android:id="@+id/btnBookmark"
-                android:layout_width="48dp"
-                android:layout_height="48dp"
-                android:background="?attr/selectableItemBackgroundBorderless"
-                android:contentDescription="@string/cd_bookmark"
-                android:padding="14dp"
-                android:scaleType="centerInside"
-                android:src="@drawable/ic_star_outline"
-                app:tint="@color/helium_text_secondary" />
-
-            <ImageButton
-                android:id="@+id/btnReloadStop"
-                android:layout_width="48dp"
-                android:layout_height="48dp"
-                android:background="?attr/selectableItemBackgroundBorderless"
-                android:contentDescription="@string/cd_reload_stop"
-                android:padding="14dp"
-                android:scaleType="centerInside"
-                android:src="@drawable/ic_refresh"
-                app:tint="@color/helium_text_secondary" />
         </LinearLayout>
 
-        <!-- Helium Block Shield with Red Live Counter Badge (#D32F2F) -->
+        <!-- Helium Block Shield (counter shown only inside popover) -->
         <FrameLayout
             android:id="@+id/btnHeliumBlock"
             android:layout_width="48dp"
@@ -103,23 +82,6 @@
                 android:importantForAccessibility="no"
                 android:scaleType="fitCenter"
                 android:src="@drawable/helium_logo" />
-
-            <TextView
-                android:id="@+id/tvBlockBadge"
-                android:layout_width="wrap_content"
-                android:layout_height="15dp"
-                android:layout_gravity="top|end"
-                android:layout_marginTop="7dp"
-                android:layout_marginEnd="5dp"
-                android:background="@drawable/bg_badge_red"
-                android:gravity="center"
-                android:minWidth="15dp"
-                android:paddingStart="4dp"
-                android:paddingEnd="4dp"
-                android:textColor="#FFFFFF"
-                android:textSize="9sp"
-                android:textStyle="bold"
-                android:visibility="gone" />
         </FrameLayout>
 
         <!-- Chromium Android Style Tab Switcher -->

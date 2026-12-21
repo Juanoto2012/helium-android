@@ -7,7 +7,9 @@ import com.example.data.BrowserPreferences
 import com.example.data.FaviconStore
 import com.example.data.SitePermissionManager
 import com.example.downloads.HeliumDownloadManager
+import com.example.notifications.HeliumNotificationHelper
 import com.example.services.HeliumServices
+import com.example.services.HeliumUpdateJobService
 import com.example.tabs.TabManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -38,12 +40,15 @@ class HeliumApplication : Application() {
         super.onCreate()
         prefs = BrowserPreferences(this)
         prefs.applyThemeMode()
+        HeliumNotificationHelper.createChannels(this)
         database = BrowserDatabase(this)
         faviconStore = FaviconStore(this)
         blockEngine = HeliumBlockEngine(this)
         services = HeliumServices(this)
         downloadManager = HeliumDownloadManager(this, database, prefs)
         sitePermissions = SitePermissionManager(this)
+
+        HeliumUpdateJobService.scheduleDailyCheck(this, prefs.dailyUpdateChecksEnabled)
 
         appScope.launch {
             blockEngine.ensureInitialized()
