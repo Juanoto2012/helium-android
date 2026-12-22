@@ -11,15 +11,17 @@ import java.util.concurrent.atomic.AtomicInteger
 
 data class BrowserTab(
     val id: String = UUID.randomUUID().toString(),
-    var title: String = "New Tab",
-    var url: String = HeliumServices.HELIUM_NEWTAB_URL,
+    @Volatile var title: String = "New Tab",
+    @Volatile var url: String = HeliumServices.HELIUM_NEWTAB_URL,
     val isIncognito: Boolean = false,
     var groupName: String = if (isIncognito) "Incognito" else "Main",
     var isDesktopMode: Boolean = false,
     var zoomPercent: Int = 100,
     private val blockedCounter: AtomicInteger = AtomicInteger(0),
     val blockedDetails: MutableList<String> = CopyOnWriteArrayList(),
-    var isHomePage: Boolean = true,
+    @Volatile var isHomePage: Boolean = true,
+    var parentTabId: String? = null,
+    var isPopup: Boolean = false,
     var favicon: Bitmap? = null,
     var thumbnail: Bitmap? = null
 ) {
@@ -69,6 +71,11 @@ class TabManager {
     fun getAllWebViews(): List<Pair<BrowserTab, WebView>> =
         tabs.mapNotNull { tab -> webViews[tab.id]?.let { wv -> tab to wv } }
 
+    fun findTabByWebView(webView: WebView): BrowserTab? {
+        val id = webViews.entries.firstOrNull { it.value === webView }?.key ?: return null
+        return getTabById(id)
+    }
+
     fun attachWebView(tabId: String, webView: WebView) {
         webViews[tabId] = webView
     }
@@ -77,16 +84,20 @@ class TabManager {
         url: String = HeliumServices.HELIUM_NEWTAB_URL,
         isIncognito: Boolean = false,
         groupName: String = if (isIncognito) "Incognito" else "Main",
-        defaultZoom: Int = 100
+        defaultZoom: Int = 100,
+        parentTabId: String? = null,
+        isPopup: Boolean = false
     ): BrowserTab {
-        val isHome = url == HeliumServices.HELIUM_NEWTAB_URL || url.isBlank()
+        val isHome = !isPopup && (url == HeliumServices.HELIUM_NEWTAB_URL || url.isBlank())
         val tab = BrowserTab(
-            title = if (isIncognito) "Incognito Tab" else "New Tab",
+            title = if (isIncognito) "Incognito Tab" else if (isPopup) "Sign in" else "New Tab",
             url = if (isHome) HeliumServices.HELIUM_NEWTAB_URL else url,
             isIncognito = isIncognito,
             groupName = groupName,
             zoomPercent = defaultZoom,
-            isHomePage = isHome
+            isHomePage = isHome,
+            parentTabId = parentTabId,
+            isPopup = isPopup
         )
         tabs.add(tab)
         activeTabId = tab.id
@@ -145,8 +156,9 @@ class TabManager {
         closing.favicon = null
         tabs.removeAt(index)
 
-        // If the last incognito tab was closed, wipe ephemeral incognito session data
-        if (closing.isIncognito && !hasAnyIncognitoTabs()) {
+        // Only wipe shared session cookies when closing the last incognito tab AND no normal tabs exist,
+        // so normal tabs never get unexpectedly logged out.
+        if (closing.isIncognito && !hasAnyIncognitoTabs() && tabs.none { !it.isIncognito }) {
             wipeIncognitoSessionStorage()
         }
 
@@ -156,8 +168,8 @@ class TabManager {
         }
 
         if (wasActive) {
-            val nextIndex = (index - 1).coerceAtLeast(0)
-            val nextTab = tabs[nextIndex]
+            val parent = closing.parentTabId?.let { pid -> tabs.firstOrNull { it.id == pid } }
+            val nextTab = parent ?: tabs[(index - 1).coerceAtLeast(0)]
             activeTabId = nextTab.id
             return nextTab
         }

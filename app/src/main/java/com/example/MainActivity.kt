@@ -34,6 +34,8 @@ import android.view.ViewOutlineProvider
 import android.view.WindowManager
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
+import android.os.Message
+import android.webkit.CookieManager
 import android.webkit.DownloadListener
 import android.webkit.GeolocationPermissions
 import android.webkit.JsPromptResult
@@ -44,6 +46,7 @@ import android.webkit.SslErrorHandler
 import android.webkit.URLUtil
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
+import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
@@ -84,8 +87,10 @@ import com.example.tabs.BrowserTab
 import com.example.ui.HeliumPageActivity
 import com.example.ui.HeliumPanels
 import com.example.ui.HeliumSettingsDialogs
+import com.example.ui.OmniboxSuggestion
 import com.example.ui.SearchSuggestionAdapter
 import com.example.ui.SetupWizardActivity
+import com.example.ui.SuggestionType
 import com.example.userscripts.UserscriptManager
 import com.example.widget.HeliumSearchWidgetProvider
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
@@ -101,6 +106,8 @@ class MainActivity : AppCompatActivity() {
     private lateinit var app: HeliumApplication
 
     private val loadingTabIds = mutableSetOf<String>()
+    private val errorTabMessages = mutableMapOf<String, String>()
+    private val tabYoutubeScriptEnabled = mutableMapOf<String, Boolean>()
     private var defaultMobileUserAgent: String = ""
     private var lastThemeModeId: String = ""
     private var customFullscreenView: View? = null
@@ -117,11 +124,14 @@ class MainActivity : AppCompatActivity() {
     private lateinit var suggestionsAdapter: SearchSuggestionAdapter
     private var suggestionJob: Job? = null
     private var suppressSuggestionWatcher = false
+    private var isEditingCurrentUrl = false
     private var lastTouchX = 0f
     private var lastTouchY = 0f
     private val runtimePermissionQueue = ArrayDeque<Pair<List<String>, (Boolean) -> Unit>>()
     private var activeRuntimePermissionRequest: Pair<List<String>, (Boolean) -> Unit>? = null
     private var askedNotificationPermissionOnce = false
+
+    private fun isAlive(): Boolean = !isFinishing && !isDestroyed
 
     private val runtimePermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
@@ -324,29 +334,87 @@ class MainActivity : AppCompatActivity() {
 
     private fun setupOmnibox() {
         suggestionsAdapter = SearchSuggestionAdapter(
-            onSelect = { query -> submitOmnibox(query) },
-            onFill = { query ->
+            onSelect = { item -> submitOmnibox(item.value) },
+            onFill = { item ->
                 suppressSuggestionWatcher = true
-                binding.etOmnibox.setText(query)
-                binding.etOmnibox.setSelection(query.length)
+                binding.etOmnibox.setText(item.value)
+                binding.etOmnibox.setSelection(item.value.length)
                 suppressSuggestionWatcher = false
                 binding.etOmnibox.requestFocus()
+                binding.btnOmniboxClear.visibility = if (item.value.isNotEmpty()) View.VISIBLE else View.GONE
             }
         )
         binding.rvSuggestions.layoutManager = LinearLayoutManager(this)
         binding.rvSuggestions.adapter = suggestionsAdapter
 
+        binding.btnOmniboxClear.setOnClickListener {
+            isEditingCurrentUrl = true
+            binding.etOmnibox.setText("")
+            binding.etOmnibox.requestFocus()
+            showKeyboard(binding.etOmnibox)
+        }
+
+        binding.btnCurrentPageCopy.setOnClickListener {
+            val tab = app.tabManager.getActiveTab() ?: return@setOnClickListener
+            copyToClipboard(tab.url, getString(R.string.url_copied))
+            dismissOmniboxFocus()
+        }
+
+        binding.btnCurrentPageShare.setOnClickListener {
+            val tab = app.tabManager.getActiveTab() ?: return@setOnClickListener
+            dismissOmniboxFocus()
+            shareText(tab.url, tab.title.ifBlank { "Share link" })
+        }
+
+        binding.btnCurrentPageEdit.setOnClickListener {
+            val tab = app.tabManager.getActiveTab() ?: return@setOnClickListener
+            isEditingCurrentUrl = true
+            binding.omniboxCurrentPageHeader.visibility = View.GONE
+            binding.omniboxSuggestionsDivider.visibility = View.GONE
+            suppressSuggestionWatcher = true
+            binding.etOmnibox.setText(tab.url)
+            binding.etOmnibox.setSelection(tab.url.length)
+            suppressSuggestionWatcher = false
+            binding.btnOmniboxClear.visibility = View.VISIBLE
+            binding.etOmnibox.requestFocus()
+            showKeyboard(binding.etOmnibox)
+            updateOmniboxOverlay(tab, tab.url)
+        }
+
+        binding.btnErrorRetry.setOnClickListener {
+            val tab = app.tabManager.getActiveTab() ?: return@setOnClickListener
+            errorTabMessages.remove(tab.id)
+            binding.webErrorState.visibility = View.GONE
+            val wv = app.tabManager.getWebView(tab.id)
+            if (wv != null) {
+                wv.reload()
+            } else {
+                activateCurrentTab(initialLoad = true)
+            }
+        }
+
         binding.etOmnibox.setOnFocusChangeListener { _, hasFocus ->
             val tab = app.tabManager.getActiveTab() ?: return@setOnFocusChangeListener
             if (hasFocus) {
+                isEditingCurrentUrl = false
+                if (!tab.isIncognito) {
+                    binding.omniboxContainer.setBackgroundResource(R.drawable.bg_omnibox_focused)
+                }
+                binding.btnSecurity.setImageResource(R.drawable.ic_search)
+                binding.btnSecurity.setColorFilter(
+                    if (tab.isIncognito) Color.parseColor("#9E9E9E") else getColor(R.color.helium_text_secondary)
+                )
                 suppressSuggestionWatcher = true
-                val fullUrl = if (tab.isHomePage) "" else tab.url
-                binding.etOmnibox.setText(fullUrl)
-                binding.etOmnibox.selectAll()
+                // Chromium Android behavior: clear input on focus when on a webpage and show Current Page card
+                binding.etOmnibox.setText("")
                 suppressSuggestionWatcher = false
+                binding.btnOmniboxClear.visibility = View.GONE
+                updateOmniboxOverlay(tab, "")
             } else {
+                isEditingCurrentUrl = false
+                binding.btnOmniboxClear.visibility = View.GONE
                 hideSuggestions()
-                renderOmniboxUnfocused(tab)
+                syncToolbarWithTab(tab)
             }
         }
 
@@ -354,29 +422,10 @@ class MainActivity : AppCompatActivity() {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
             override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
                 if (suppressSuggestionWatcher || !binding.etOmnibox.hasFocus()) return
+                val tab = app.tabManager.getActiveTab() ?: return
                 val query = s?.toString()?.trim().orEmpty()
-                suggestionJob?.cancel()
-                if (query.isEmpty() ||
-                    query.startsWith("http://", ignoreCase = true) ||
-                    query.startsWith("https://", ignoreCase = true) ||
-                    query.startsWith("helium://", ignoreCase = true)
-                ) {
-                    hideSuggestions()
-                    return
-                }
-                suggestionJob = lifecycleScope.launch {
-                    delay(180L)
-                    val results = SearchSuggestionClient.fetchSuggestions(query)
-                    if (!binding.etOmnibox.hasFocus() || binding.etOmnibox.text.toString().trim() != query) {
-                        return@launch
-                    }
-                    if (results.isEmpty()) {
-                        hideSuggestions()
-                    } else {
-                        suggestionsAdapter.submitList(results)
-                        binding.suggestionsCard.visibility = View.VISIBLE
-                    }
-                }
+                binding.btnOmniboxClear.visibility = if (query.isNotEmpty()) View.VISIBLE else View.GONE
+                updateOmniboxOverlay(tab, query)
             }
             override fun afterTextChanged(s: Editable?) {}
         })
@@ -390,7 +439,162 @@ class MainActivity : AppCompatActivity() {
                 false
             }
         }
+    }
 
+    private fun dismissOmniboxFocus() {
+        hideSuggestions()
+        binding.btnOmniboxClear.visibility = View.GONE
+        binding.etOmnibox.clearFocus()
+        hideKeyboard(binding.etOmnibox)
+    }
+
+    private fun updateOmniboxOverlay(tab: BrowserTab, query: String) {
+        suggestionJob?.cancel()
+        val showCurrentPageHeader = !tab.isHomePage && query.isEmpty() && !isEditingCurrentUrl
+        if (showCurrentPageHeader) {
+            binding.tvCurrentPageTitle.text = tab.title.ifBlank { app.services.formatCleanDomain(tab.url) }
+            binding.tvCurrentPageUrl.text = tab.url
+            if (tab.favicon != null) {
+                binding.ivCurrentPageIcon.setImageBitmap(tab.favicon)
+                binding.ivCurrentPageIcon.clearColorFilter()
+            } else {
+                binding.ivCurrentPageIcon.setImageResource(R.drawable.ic_globe)
+                binding.ivCurrentPageIcon.setColorFilter(getColor(R.color.helium_text_secondary))
+            }
+            binding.omniboxCurrentPageHeader.visibility = View.VISIBLE
+            binding.omniboxSuggestionsDivider.visibility = View.GONE
+            suggestionsAdapter.submitList(emptyList())
+            binding.rvSuggestions.visibility = View.GONE
+            binding.suggestionsCard.visibility = View.VISIBLE
+            return
+        }
+
+        binding.omniboxCurrentPageHeader.visibility = View.GONE
+        binding.omniboxSuggestionsDivider.visibility = View.GONE
+
+        if (query.isEmpty()) {
+            hideSuggestions()
+            return
+        }
+
+        val localItems = buildLocalSuggestions(query)
+        if (localItems.isNotEmpty()) {
+            suggestionsAdapter.submitList(localItems)
+            binding.rvSuggestions.visibility = View.VISIBLE
+            binding.suggestionsCard.visibility = View.VISIBLE
+        } else {
+            suggestionsAdapter.submitList(emptyList())
+            binding.rvSuggestions.visibility = View.GONE
+            binding.suggestionsCard.visibility = View.GONE
+        }
+
+        val isFullScheme = query.startsWith("http://", ignoreCase = true) ||
+            query.startsWith("https://", ignoreCase = true) ||
+            query.startsWith("helium://", ignoreCase = true)
+        if (isFullScheme || query.startsWith("!")) {
+            return
+        }
+
+        suggestionJob = lifecycleScope.launch {
+            delay(180L)
+            val remote = SearchSuggestionClient.fetchSuggestions(query)
+            if (!binding.etOmnibox.hasFocus() || binding.etOmnibox.text.toString().trim() != query) {
+                return@launch
+            }
+            val merged = mutableListOf<OmniboxSuggestion>()
+            merged.addAll(localItems)
+            val seen = localItems.map { it.value.lowercase() }.toMutableSet()
+            for (term in remote) {
+                val key = term.lowercase()
+                if (seen.add(key)) {
+                    merged.add(OmniboxSuggestion(title = term, value = term, type = SuggestionType.QUERY))
+                }
+                if (merged.size >= 7) break
+            }
+            if (merged.isEmpty()) {
+                hideSuggestions()
+            } else {
+                suggestionsAdapter.submitList(merged)
+                binding.rvSuggestions.visibility = View.VISIBLE
+                binding.suggestionsCard.visibility = View.VISIBLE
+            }
+        }
+    }
+
+    private fun buildLocalSuggestions(query: String): List<OmniboxSuggestion> {
+        val result = mutableListOf<OmniboxSuggestion>()
+        val seenUrls = mutableSetOf<String>()
+        val trimmed = query.trim()
+        val lower = trimmed.lowercase()
+
+        // 1. Direct URL match
+        val looksLikeUrl = !trimmed.contains(' ') && (
+            lower.startsWith("http://") ||
+                lower.startsWith("https://") ||
+                lower.startsWith("localhost") ||
+                (trimmed.contains('.') && !trimmed.startsWith('.') && !trimmed.endsWith('.'))
+            )
+        if (looksLikeUrl) {
+            val urlValue = if (lower.startsWith("http://") || lower.startsWith("https://")) trimmed else "https://$trimmed"
+            seenUrls.add(urlValue.lowercase())
+            result.add(
+                OmniboxSuggestion(
+                    title = trimmed,
+                    value = urlValue,
+                    subtitle = "Go to site",
+                    type = SuggestionType.URL
+                )
+            )
+        }
+
+        // 2. Local !Bang matches
+        if (app.services.bangsEnabled && trimmed.startsWith("!")) {
+            val bangMatches = app.services.getAllBangs()
+                .filter { it.trigger.startsWith(lower) || it.name.lowercase().contains(lower.removePrefix("!")) }
+                .take(3)
+            for (bang in bangMatches) {
+                result.add(
+                    OmniboxSuggestion(
+                        title = "${bang.trigger} — ${bang.name}",
+                        value = "${bang.trigger} ",
+                        subtitle = "Search with ${bang.name}",
+                        type = SuggestionType.BANG
+                    )
+                )
+            }
+        }
+
+        // 3. Bookmarks
+        val bookmarks = app.database.searchBookmarks(trimmed, 2)
+        for (bm in bookmarks) {
+            if (seenUrls.add(bm.url.lowercase())) {
+                result.add(
+                    OmniboxSuggestion(
+                        title = bm.title.ifBlank { app.services.formatCleanDomain(bm.url) },
+                        value = bm.url,
+                        subtitle = app.services.formatCleanDomain(bm.url),
+                        type = SuggestionType.BOOKMARK
+                    )
+                )
+            }
+        }
+
+        // 4. History
+        val history = app.database.searchHistory(trimmed, 3)
+        for (entry in history) {
+            if (seenUrls.add(entry.url.lowercase())) {
+                result.add(
+                    OmniboxSuggestion(
+                        title = entry.title.ifBlank { app.services.formatCleanDomain(entry.url) },
+                        value = entry.url,
+                        subtitle = app.services.formatCleanDomain(entry.url),
+                        type = SuggestionType.HISTORY
+                    )
+                )
+            }
+        }
+
+        return result.take(6)
     }
 
     private fun setupTopBarActions() {
@@ -432,6 +636,9 @@ class MainActivity : AppCompatActivity() {
     private fun hideSuggestions() {
         suggestionJob?.cancel()
         if (::binding.isInitialized) {
+            binding.omniboxCurrentPageHeader.visibility = View.GONE
+            binding.omniboxSuggestionsDivider.visibility = View.GONE
+            binding.rvSuggestions.visibility = View.GONE
             binding.suggestionsCard.visibility = View.GONE
         }
         if (::suggestionsAdapter.isInitialized) {
@@ -440,6 +647,9 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun setupHomePage() {
+        val home = binding.newTabHomeInclude
+        home.ntpSearchPill.setOnClickListener { focusOmniboxForSearch() }
+        home.btnNtpVoiceSearch.setOnClickListener { launchVoiceSearch() }
         refreshHomeView()
     }
 
@@ -455,6 +665,11 @@ class MainActivity : AppCompatActivity() {
             home.tvHomeTitle.setTextColor(Color.parseColor("#E3E3E3"))
             home.tvHomeSubtitle.text = "Pages you view won't appear in your history or leave cookies after closing."
             home.tvHomeSubtitle.setTextColor(Color.parseColor("#A5ABB8"))
+            home.ntpSearchPill.setCardBackgroundColor(Color.parseColor("#282B36"))
+            home.ntpSearchPill.strokeColor = Color.parseColor("#3E4452")
+            home.ivNtpSearchIcon.setColorFilter(Color.parseColor("#A5ABB8"))
+            home.tvNtpSearchHint.setTextColor(Color.parseColor("#A5ABB8"))
+            home.btnNtpVoiceSearch.setColorFilter(Color.parseColor("#A5ABB8"))
             home.homeShortcutsGrid.removeAllViews()
             home.homeShortcutsGrid.visibility = View.GONE
             return
@@ -467,6 +682,11 @@ class MainActivity : AppCompatActivity() {
         home.tvHomeTitle.setTextColor(getColor(R.color.helium_text_primary))
         home.tvHomeSubtitle.text = "Private • Fast • Ad-free"
         home.tvHomeSubtitle.setTextColor(getColor(R.color.helium_text_secondary))
+        home.ntpSearchPill.setCardBackgroundColor(getColor(R.color.helium_omnibox_bg))
+        home.ntpSearchPill.strokeColor = getColor(R.color.helium_border_subtle)
+        home.ivNtpSearchIcon.setColorFilter(getColor(R.color.helium_text_secondary))
+        home.tvNtpSearchHint.setTextColor(getColor(R.color.helium_text_secondary))
+        home.btnNtpVoiceSearch.setColorFilter(getColor(R.color.helium_text_secondary))
 
         // Minimal NTP: ONLY sites actually visited by the user, with their real saved favicons
         val visited = app.database.getTopVisitedSites(8)
@@ -634,6 +854,7 @@ class MainActivity : AppCompatActivity() {
     private fun returnTabToHomePage(tab: BrowserTab) {
         clearTabScriptsAndMedia(tab.id)
         loadingTabIds.remove(tab.id)
+        errorTabMessages.remove(tab.id)
         app.tabManager.discardWebView(tab.id) { wv -> binding.webViewSlot.removeView(wv) }
         tab.isHomePage = true
         tab.url = HeliumServices.HELIUM_NEWTAB_URL
@@ -646,6 +867,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun clearTabScriptsAndMedia(tabId: String) {
         removeYoutubeScriptHandler(tabId)
+        tabYoutubeScriptEnabled.remove(tabId)
         polyfillScriptHandlers.remove(tabId)?.let { handler ->
             runCatching { handler.remove() }
         }
@@ -675,8 +897,9 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun navigateCurrentTab(rawUrl: String) {
-        val cleanUrl = app.services.stripTrackingParams(rawUrl)
+        val cleanUrl = if (isAuthFlowUrl(rawUrl)) rawUrl else app.services.stripTrackingParams(rawUrl)
         val tab = app.tabManager.getActiveTab() ?: return
+        errorTabMessages.remove(tab.id)
         tab.isHomePage = false
         tab.url = cleanUrl
         tab.resetBlocked()
@@ -701,11 +924,19 @@ class MainActivity : AppCompatActivity() {
         hideInactiveWebViews(tab.id)
         if (tab.isHomePage) {
             binding.webViewSlot.visibility = View.GONE
+            binding.webErrorState.visibility = View.GONE
             binding.newTabHomeInclude.newTabHomeRoot.visibility = View.VISIBLE
             binding.pageProgressBar.visibility = View.GONE
             refreshHomeView()
         } else {
             showWebViewForTab(tab, restoreIfAvailable = initialLoad)
+            val errMsg = errorTabMessages[tab.id]
+            if (errMsg != null) {
+                binding.tvErrorMessage.text = errMsg
+                binding.webErrorState.visibility = View.VISIBLE
+            } else {
+                binding.webErrorState.visibility = View.GONE
+            }
             binding.pageProgressBar.visibility = if (loadingTabIds.contains(tab.id)) View.VISIBLE else View.GONE
         }
         syncToolbarWithTab(tab)
@@ -763,8 +994,12 @@ class MainActivity : AppCompatActivity() {
     private fun createConfiguredWebView(tab: BrowserTab): WebView {
         val webView = WebView(this)
         if (defaultMobileUserAgent.isEmpty()) {
-            defaultMobileUserAgent = webView.settings.userAgentString
+            // Strip "; wv" token so Google OAuth / SSO providers don't block sign-in with 403 disallowed_useragent
+            defaultMobileUserAgent = webView.settings.userAgentString.replace(Regex(";\\s*wv"), "")
         }
+        webView.isLongClickable = true
+        webView.isFocusable = true
+        webView.isFocusableInTouchMode = true
         applyWebSettings(webView, tab)
         attachPolyfillBridges(webView, tab)
         syncYoutubeDocumentStartScript(tab.id, webView)
@@ -791,10 +1026,19 @@ class MainActivity : AppCompatActivity() {
             false
         }
 
+        // Only intercept long-press for actual images/links; let WebView handle text selection, copy & paste natively
         webView.setOnLongClickListener { v ->
             val targetWebView = v as? WebView ?: return@setOnLongClickListener false
-            inspectElementAndShowContextMenu(targetWebView, lastTouchX, lastTouchY)
-            true
+            val hit = targetWebView.hitTestResult
+            when (hit.type) {
+                WebView.HitTestResult.IMAGE_TYPE,
+                WebView.HitTestResult.SRC_IMAGE_ANCHOR_TYPE,
+                WebView.HitTestResult.SRC_ANCHOR_TYPE -> {
+                    inspectElementAndShowContextMenu(targetWebView, lastTouchX, lastTouchY)
+                    true
+                }
+                else -> false
+            }
         }
 
         webView.webChromeClient = object : WebChromeClient() {
@@ -874,7 +1118,59 @@ class MainActivity : AppCompatActivity() {
                 }
             }
 
+            override fun onCreateWindow(
+                view: WebView?,
+                isDialog: Boolean,
+                isUserGesture: Boolean,
+                resultMsg: Message?
+            ): Boolean {
+                val transport = resultMsg?.obj as? WebView.WebViewTransport ?: return false
+                if (!isAlive()) return false
+                captureActiveTabThumbnail()
+                val popupTab = app.tabManager.createTab(
+                    url = "about:blank",
+                    isIncognito = tab.isIncognito,
+                    groupName = tab.groupName,
+                    defaultZoom = app.prefs.zoomPercent,
+                    parentTabId = tab.id,
+                    isPopup = true
+                )
+                val popupWebView = createConfiguredWebView(popupTab)
+                app.tabManager.attachWebView(popupTab.id, popupWebView)
+                binding.webViewSlot.addView(
+                    popupWebView,
+                    ViewGroup.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.MATCH_PARENT
+                    )
+                )
+                activateCurrentTab(initialLoad = false)
+                transport.webView = popupWebView
+                resultMsg.sendToTarget()
+                return true
+            }
+
+            override fun onCloseWindow(window: WebView?) {
+                val target = window ?: return
+                runOnUiThread {
+                    val closingTab = app.tabManager.findTabByWebView(target) ?: return@runOnUiThread
+                    clearTabScriptsAndMedia(closingTab.id)
+                    loadingTabIds.remove(closingTab.id)
+                    errorTabMessages.remove(closingTab.id)
+                    app.tabManager.closeTab(
+                        tabId = closingTab.id,
+                        detachFromParent = { wv -> binding.webViewSlot.removeView(wv) },
+                        defaultZoom = app.prefs.zoomPercent
+                    )
+                    activateCurrentTab(initialLoad = false)
+                }
+            }
+
             override fun onJsAlert(view: WebView?, url: String?, message: String?, result: JsResult?): Boolean {
+                if (!isAlive()) {
+                    result?.cancel()
+                    return true
+                }
                 MaterialAlertDialogBuilder(this@MainActivity)
                     .setTitle(app.services.formatCleanDomain(url).ifBlank { "Page message" })
                     .setMessage(message ?: "")
@@ -885,6 +1181,10 @@ class MainActivity : AppCompatActivity() {
             }
 
             override fun onJsConfirm(view: WebView?, url: String?, message: String?, result: JsResult?): Boolean {
+                if (!isAlive()) {
+                    result?.cancel()
+                    return true
+                }
                 MaterialAlertDialogBuilder(this@MainActivity)
                     .setTitle(app.services.formatCleanDomain(url).ifBlank { "Confirm" })
                     .setMessage(message ?: "")
@@ -902,6 +1202,10 @@ class MainActivity : AppCompatActivity() {
                 defaultValue: String?,
                 result: JsPromptResult?
             ): Boolean {
+                if (!isAlive()) {
+                    result?.cancel()
+                    return true
+                }
                 val container = LinearLayout(this@MainActivity).apply {
                     orientation = LinearLayout.VERTICAL
                     val p = (20 * resources.displayMetrics.density).toInt()
@@ -925,7 +1229,13 @@ class MainActivity : AppCompatActivity() {
 
             override fun onPermissionRequest(request: PermissionRequest?) {
                 if (request == null) return
-                runOnUiThread { handleSitePermissionRequest(request) }
+                runOnUiThread {
+                    if (!isAlive()) {
+                        request.deny()
+                    } else {
+                        handleSitePermissionRequest(request)
+                    }
+                }
             }
 
             override fun onGeolocationPermissionsShowPrompt(
@@ -936,7 +1246,13 @@ class MainActivity : AppCompatActivity() {
                     callback?.invoke(origin, false, false)
                     return
                 }
-                runOnUiThread { handleGeolocationRequest(origin, callback) }
+                runOnUiThread {
+                    if (!isAlive()) {
+                        callback.invoke(origin, false, false)
+                    } else {
+                        handleGeolocationRequest(origin, callback)
+                    }
+                }
             }
         }
 
@@ -967,13 +1283,19 @@ class MainActivity : AppCompatActivity() {
                         promptInstallUserscript(url)
                         return true
                     }
-                    if (request.isForMainFrame) {
+                    if (request.isForMainFrame && !request.isRedirect && !isAuthFlowUrl(url)) {
                         val stripped = app.services.stripTrackingParams(url)
                         if (stripped != url) {
                             view?.loadUrl(stripped)
                             return true
                         }
                     }
+                    return false
+                }
+                if (url.startsWith("about:", ignoreCase = true) ||
+                    url.startsWith("blob:", ignoreCase = true) ||
+                    url.startsWith("data:", ignoreCase = true)
+                ) {
                     return false
                 }
                 if (url.startsWith("intent://", ignoreCase = true)) {
@@ -995,6 +1317,27 @@ class MainActivity : AppCompatActivity() {
                 return true
             }
 
+            override fun onReceivedError(
+                view: WebView?,
+                request: WebResourceRequest?,
+                error: WebResourceError?
+            ) {
+                super.onReceivedError(view, request, error)
+                if (request?.isForMainFrame != true) return
+                val code = error?.errorCode ?: return
+                if (code == WebViewClient.ERROR_UNSUPPORTED_SCHEME || code == WebViewClient.ERROR_UNKNOWN) return
+                val host = app.services.formatCleanDomain(request.url?.toString()).ifBlank { "this site" }
+                val desc = error.description?.toString()?.takeIf { it.isNotBlank() } ?: "Connection error"
+                val message = "$host • $desc"
+                errorTabMessages[tab.id] = message
+                runOnUiThread {
+                    if (isAlive() && app.tabManager.activeTabId == tab.id && !tab.isHomePage) {
+                        binding.tvErrorMessage.text = message
+                        binding.webErrorState.visibility = View.VISIBLE
+                    }
+                }
+            }
+
             override fun onReceivedSslError(view: WebView?, handler: SslErrorHandler?, error: SslError?) {
                 handler?.cancel()
                 runOnUiThread {
@@ -1010,6 +1353,7 @@ class MainActivity : AppCompatActivity() {
                 runOnUiThread {
                     clearTabScriptsAndMedia(tab.id)
                     loadingTabIds.remove(tab.id)
+                    errorTabMessages.remove(tab.id)
                     app.tabManager.discardWebView(tab.id) { wv -> binding.webViewSlot.removeView(wv) }
                     if (app.tabManager.activeTabId == tab.id) {
                         Toast.makeText(
@@ -1024,12 +1368,14 @@ class MainActivity : AppCompatActivity() {
             }
 
             override fun onPageStarted(view: WebView?, url: String?, favicon: android.graphics.Bitmap?) {
+                errorTabMessages.remove(tab.id)
                 if (!url.isNullOrBlank() && !tab.isHomePage) {
                     tab.url = url
                     tab.resetBlocked()
                 }
                 loadingTabIds.add(tab.id)
                 if (app.tabManager.activeTabId == tab.id) {
+                    binding.webErrorState.visibility = View.GONE
                     syncToolbarWithTab(tab)
                 }
                 injectPagePrivacyScripts(view, url)
@@ -1059,6 +1405,9 @@ class MainActivity : AppCompatActivity() {
                     injectUserscripts(view, url, documentStart = false)
                 }
                 if (app.tabManager.activeTabId == tab.id) {
+                    if (!errorTabMessages.containsKey(tab.id)) {
+                        binding.webErrorState.visibility = View.GONE
+                    }
                     syncToolbarWithTab(tab)
                 }
             }
@@ -1122,6 +1471,10 @@ class MainActivity : AppCompatActivity() {
                         }
                         PermissionDecision.DENY -> resolve("denied")
                         PermissionDecision.ASK -> {
+                            if (!isAlive()) {
+                                resolve("default")
+                                return@runOnUiThread
+                            }
                             MaterialAlertDialogBuilder(this@MainActivity)
                                 .setTitle("$host wants to send notifications")
                                 .setMessage("Allow notifications from $host?")
@@ -1288,9 +1641,12 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun syncYoutubeDocumentStartScript(tabId: String, webView: WebView) {
+        val shouldEnable = app.blockEngine.globalEnabled && !app.blockEngine.isSiteDisabled("youtube.com")
+        if (tabYoutubeScriptEnabled[tabId] == shouldEnable) return
         removeYoutubeScriptHandler(tabId)
+        tabYoutubeScriptEnabled[tabId] = shouldEnable
+        if (!shouldEnable) return
         if (!WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) return
-        if (!app.blockEngine.globalEnabled || app.blockEngine.isSiteDisabled("youtube.com")) return
         val script = app.blockEngine.buildYoutubeAdblockScript(null) ?: return
         runCatching {
             WebViewCompat.addDocumentStartJavaScript(webView, script, YOUTUBE_ORIGIN_RULES)
@@ -1312,15 +1668,42 @@ class MainActivity : AppCompatActivity() {
             builtInZoomControls = true
             displayZoomControls = false
             textZoom = tab.zoomPercent
-            useWideViewPort = tab.isDesktopMode
-            loadWithOverviewMode = tab.isDesktopMode
+            useWideViewPort = true
+            loadWithOverviewMode = true
+            setSupportMultipleWindows(true)
+            javaScriptCanOpenWindowsAutomatically = true
             mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
             userAgentString = if (tab.isDesktopMode) DESKTOP_USER_AGENT else defaultMobileUserAgent
+        }
+        runCatching {
+            val cm = CookieManager.getInstance()
+            cm.setAcceptCookie(true)
+            cm.setAcceptThirdPartyCookies(webView, true)
         }
         // Never force algorithmic dark mode on websites — preserve original site CSS and colors
         if (WebViewFeature.isFeatureSupported(WebViewFeature.ALGORITHMIC_DARKENING)) {
             WebSettingsCompat.setAlgorithmicDarkeningAllowed(webView.settings, false)
         }
+    }
+
+    private fun isAuthFlowUrl(url: String): Boolean {
+        val lower = url.lowercase()
+        return lower.contains("/oauth") ||
+            lower.contains("/authorize") ||
+            lower.contains("/auth/") ||
+            lower.contains("/login") ||
+            lower.contains("/signin") ||
+            lower.contains("/sign-in") ||
+            lower.contains("/sso") ||
+            lower.contains("/callback") ||
+            lower.contains("accounts.google.") ||
+            lower.contains("login.microsoftonline.") ||
+            lower.contains("login.live.") ||
+            lower.contains("appleid.apple.com") ||
+            lower.contains("auth0.com") ||
+            lower.contains("clerk.accounts.") ||
+            lower.contains("challenges.cloudflare.com") ||
+            lower.contains("recaptcha")
     }
 
     private fun enqueueSystemDownload(
@@ -1393,7 +1776,9 @@ class MainActivity : AppCompatActivity() {
             }
             isHttps -> {
                 binding.btnSecurity.setImageResource(R.drawable.ic_lock)
-                binding.btnSecurity.setColorFilter(getColor(R.color.helium_green))
+                binding.btnSecurity.setColorFilter(
+                    if (tab.isIncognito) Color.parseColor("#E3E3E3") else getColor(R.color.helium_text_primary)
+                )
             }
             else -> {
                 binding.btnSecurity.setImageResource(R.drawable.ic_info)
@@ -1512,6 +1897,7 @@ class MainActivity : AppCompatActivity() {
 
         webView.evaluateJavascript(js) { rawResult ->
             runOnUiThread {
+                if (!isAlive()) return@runOnUiThread
                 val parsed = runCatching {
                     val unquoted = if (!rawResult.isNullOrBlank() && rawResult != "null") {
                         org.json.JSONTokener(rawResult).nextValue()?.toString()
@@ -1798,7 +2184,7 @@ class MainActivity : AppCompatActivity() {
                 else -> null
             }
         }.distinct().joinToString(", ")
-        if (labels.isEmpty()) return
+        if (labels.isEmpty() || !isAlive()) return
         MaterialAlertDialogBuilder(this)
             .setTitle("Permission disabled in Android")
             .setMessage("To let websites use $labels, enable it in Helium's Android app settings.")
@@ -1838,6 +2224,7 @@ class MainActivity : AppCompatActivity() {
             onCloseTab = { tabId ->
                 clearTabScriptsAndMedia(tabId)
                 loadingTabIds.remove(tabId)
+                errorTabMessages.remove(tabId)
                 app.tabManager.closeTab(
                     tabId = tabId,
                     detachFromParent = { wv -> binding.webViewSlot.removeView(wv) },
@@ -1942,6 +2329,11 @@ class MainActivity : AppCompatActivity() {
             dialog.dismiss()
             openPage(HeliumPageActivity.PAGE_USERSCRIPTS)
         }
+        menuBinding.menuSiteCookies.setOnClickListener {
+            dialog.dismiss()
+            openPage(HeliumPageActivity.PAGE_SITE_COOKIES)
+        }
+        menuBinding.tvMenuAboutVersion.text = "v${BuildConfig.VERSION_NAME}"
         menuBinding.menuDeleteData.setOnClickListener {
             dialog.dismiss()
             HeliumSettingsDialogs.showDeleteBrowsingDataDialog(this, app) {
@@ -2029,6 +2421,24 @@ class MainActivity : AppCompatActivity() {
             )
         }
 
+        menuBinding.root.alpha = 0f
+        menuBinding.root.scaleX = 0.94f
+        menuBinding.root.scaleY = 0.94f
+        menuBinding.root.pivotX = menuBinding.root.width.toFloat()
+        menuBinding.root.pivotY = 0f
+        dialog.setOnShowListener {
+            menuBinding.root.post {
+                menuBinding.root.pivotX = menuBinding.root.width.toFloat()
+                menuBinding.root.pivotY = 0f
+                menuBinding.root.animate()
+                    .alpha(1f)
+                    .scaleX(1f)
+                    .scaleY(1f)
+                    .setDuration(170L)
+                    .setInterpolator(android.view.animation.DecelerateInterpolator())
+                    .start()
+            }
+        }
         dialog.show()
     }
 
@@ -2077,6 +2487,7 @@ class MainActivity : AppCompatActivity() {
         if (customFullscreenView == null && !isMediaPlaying) {
             app.tabManager.activeWebView?.onPause()
         }
+        runCatching { CookieManager.getInstance().flush() }
         app.blockEngine.persistStats()
         super.onPause()
     }
@@ -2093,11 +2504,13 @@ class MainActivity : AppCompatActivity() {
             runCatching { handler.remove() }
         }
         youtubeScriptHandlers.clear()
+        tabYoutubeScriptEnabled.clear()
         polyfillScriptHandlers.values.forEach { handler ->
             runCatching { handler.remove() }
         }
         polyfillScriptHandlers.clear()
         loadingTabIds.clear()
+        errorTabMessages.clear()
         if (::binding.isInitialized) {
             app.tabManager.destroyAllWebViews { wv ->
                 binding.webViewSlot.removeView(wv)

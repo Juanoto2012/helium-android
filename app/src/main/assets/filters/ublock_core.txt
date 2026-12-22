@@ -68,11 +68,6 @@ facebook.com/tr
 ##.taboola-widget
 ##.OUTBRAIN
 ##[aria-label="Advertisement"]
-##.cookie-banner
-##.cookie-consent
-###onetrust-banner-sdk
-###CybotCookiebotDialog
-##.fc-consent-root
 ##ytm-promoted-sparkles-web-renderer
 ##ytm-ad-slot-renderer
 ##ytd-ad-slot-renderer

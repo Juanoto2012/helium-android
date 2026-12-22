@@ -82,7 +82,7 @@ object HeliumPanels {
         val isHttps = tab.url.startsWith("https://", ignoreCase = true)
         val isInternal = tab.isHomePage || tab.url.startsWith("helium:")
         val host = if (isInternal) null else SiteDataManager.normalizeHostFromUrl(tab.url)
-        val cookies = if (host != null) SiteDataManager.getCookieNamesForHost(host) else emptyList()
+        val cookies = if (host != null) SiteDataManager.getCookieNamesForHost(host, activity) else emptyList()
 
         val status = when {
             isInternal -> "Local Internal Page (No network)"
@@ -107,7 +107,7 @@ object HeliumPanels {
 
         if (host != null) {
             builder.setNegativeButton("Delete Cookies ($host)") { _, _ ->
-                val cleared = SiteDataManager.clearSiteCookiesAndStorage(host)
+                val cleared = SiteDataManager.clearSiteCookiesAndStorage(host, activity)
                 app.tabManager.activeWebView?.reload()
                 Toast.makeText(
                     activity,

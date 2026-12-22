@@ -303,6 +303,11 @@ class HeliumBlockEngine(private val context: Context) {
             )
         }
 
+        // Never block essential OAuth, identity, or CAPTCHA domains (prevents broken logins & Turnstile)
+        if (matchesDomainHierarchy(reqHost, ESSENTIAL_AUTH_DOMAINS)) {
+            return BlockDecision(false)
+        }
+
         // Check exception whitelist
         if (matchesDomainHierarchy(reqHost, exceptionDomains)) {
             return BlockDecision(false)
@@ -584,9 +589,7 @@ class HeliumBlockEngine(private val context: Context) {
                           (Array.isArray(result.adPlacements) ||
                            Array.isArray(result.playerAds) ||
                            Array.isArray(result.adSlots) ||
-                           'adBreakHeartbeatParams' in result ||
-                           (result.playerResponse && typeof result.playerResponse === 'object') ||
-                           (result.contents && typeof result.contents === 'object'))) {
+                           'adBreakHeartbeatParams' in result)) {
                         pruneAds(result, 0, null);
                       }
                     } catch(e) {}
@@ -626,12 +629,16 @@ class HeliumBlockEngine(private val context: Context) {
                   } catch(e) {}
                 }
 
-                // 3. Prune Response.prototype.json() cleanly
+                // 3. Prune Response.prototype.json() safely only for YouTube API URLs
                 if (!window.__heliumYtRespJsonHooked && typeof Response !== 'undefined' && Response.prototype.json) {
                   window.__heliumYtRespJsonHooked = true;
                   var origJson = Response.prototype.json;
                   Response.prototype.json = function() {
-                    return origJson.apply(this, arguments).then(function(data) {
+                    var respUrl = '';
+                    try { respUrl = this.url || ''; } catch(e) {}
+                    var p = origJson.apply(this, arguments);
+                    if (!isYtApiUrl(respUrl)) return p;
+                    return p.then(function(data) {
                       try {
                         if (data && typeof data === 'object') pruneAds(data, 0, null);
                       } catch(e) {}
@@ -693,6 +700,9 @@ class HeliumBlockEngine(private val context: Context) {
                     Object.defineProperty(XMLHttpRequest.prototype, 'responseText', {
                       configurable: true,
                       get: function() {
+                        if (this.responseType && this.responseType !== 'text') {
+                          return textDesc.get.call(this);
+                        }
                         var raw = textDesc.get.call(this);
                         try {
                           if (this.readyState === 4 && isYtApiUrl(this.__heliumUrl) && looksLikeAdPayload(raw)) {
@@ -755,9 +765,9 @@ class HeliumBlockEngine(private val context: Context) {
     }
 
     fun emptyBlockedResponse(requestUrl: String = ""): WebResourceResponse {
-        val lowerPath = requestUrl.substringBefore('?').lowercase(Locale.ROOT)
-        if (lowerPath.endsWith(".js")) {
-            return WebResourceResponse(
+        val lowerPath = requestUrl.substringBefore('?').substringBefore('#').lowercase(Locale.ROOT)
+        return when {
+            lowerPath.endsWith(".js") || lowerPath.endsWith(".mjs") -> WebResourceResponse(
                 "text/javascript",
                 "utf-8",
                 200,
@@ -765,15 +775,31 @@ class HeliumBlockEngine(private val context: Context) {
                 mapOf("X-Helium-Blocked" to "1"),
                 ByteArrayInputStream(ByteArray(0))
             )
+            lowerPath.endsWith(".css") -> WebResourceResponse(
+                "text/css",
+                "utf-8",
+                200,
+                "OK",
+                mapOf("X-Helium-Blocked" to "1"),
+                ByteArrayInputStream(ByteArray(0))
+            )
+            lowerPath.endsWith(".json") -> WebResourceResponse(
+                "application/json",
+                "utf-8",
+                200,
+                "OK",
+                mapOf("X-Helium-Blocked" to "1"),
+                ByteArrayInputStream("{}".toByteArray(Charsets.UTF_8))
+            )
+            else -> WebResourceResponse(
+                "text/plain",
+                "utf-8",
+                204,
+                "No Content",
+                mapOf("X-Helium-Blocked" to "1"),
+                ByteArrayInputStream(ByteArray(0))
+            )
         }
-        return WebResourceResponse(
-            "text/plain",
-            "utf-8",
-            204,
-            "No Content",
-            mapOf("X-Helium-Blocked" to "1"),
-            ByteArrayInputStream(ByteArray(0))
-        )
     }
 
     fun buildCosmeticCssScript(pageHost: String?): String? {
@@ -870,7 +896,7 @@ class HeliumBlockEngine(private val context: Context) {
                 readTimeout = 20_000
                 instanceFollowRedirects = true
                 setRequestProperty("Accept-Encoding", "gzip")
-                setRequestProperty("User-Agent", "Helium-Android/1.0")
+                setRequestProperty("User-Agent", "Helium-Android/1.0.2")
             }
             try {
                 val code = conn.responseCode
@@ -933,6 +959,26 @@ class HeliumBlockEngine(private val context: Context) {
             "0.0.0.0", "127.0.0.1", "::1", "ip6-localhost", "ip6-loopback"
         )
 
+        private val ESSENTIAL_AUTH_DOMAINS = setOf(
+            "accounts.google.com",
+            "accounts.youtube.com",
+            "oauth2.googleapis.com",
+            "apis.google.com",
+            "ssl.gstatic.com",
+            "www.gstatic.com",
+            "fonts.googleapis.com",
+            "fonts.gstatic.com",
+            "login.microsoftonline.com",
+            "login.live.com",
+            "appleid.apple.com",
+            "auth0.com",
+            "clerk.accounts.dev",
+            "challenges.cloudflare.com",
+            "hcaptcha.com",
+            "recaptcha.net",
+            "www.recaptcha.net"
+        )
+
         private val DEFAULT_COSMETIC_SELECTORS = listOf(
             ".adsbygoogle",
             "ins.adsbygoogle",
@@ -941,10 +987,7 @@ class HeliumBlockEngine(private val context: Context) {
             ".ad-banner",
             ".ad-container",
             ".advertisement",
-            ".sponsored-content",
-            "#onetrust-banner-sdk",
-            "#CybotCookiebotDialog",
-            ".fc-consent-root"
+            ".sponsored-content"
         )
     }
 }

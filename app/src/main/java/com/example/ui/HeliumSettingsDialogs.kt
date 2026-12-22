@@ -45,20 +45,24 @@ object HeliumSettingsDialogs {
             .setPositiveButton("Delete Now") { _, _ ->
                 if (checked[0]) {
                     app.tabManager.activeWebView?.clearCache(true)
-                    app.tabManager.activeWebView?.clearFormData()
                     WebStorage.getInstance().deleteAllData()
                     WebViewDatabase.getInstance(activity).clearFormData()
                 }
                 if (checked[1]) {
-                    CookieManager.getInstance().removeAllCookies(null)
-                    CookieManager.getInstance().flush()
+                    com.example.data.SiteDataManager.clearAllCookiesAsync(activity) {
+                        activity.runOnUiThread {
+                            onDataDeleted()
+                        }
+                    }
                 }
                 if (checked[2]) {
                     app.tabManager.activeWebView?.clearHistory()
                     app.database.clearHistory()
                     app.faviconStore.clearAll()
                 }
-                onDataDeleted()
+                if (!checked[1]) {
+                    onDataDeleted()
+                }
                 Toast.makeText(activity, "Browsing data cleared", Toast.LENGTH_SHORT).show()
             }
             .setNegativeButton("Cancel", null)

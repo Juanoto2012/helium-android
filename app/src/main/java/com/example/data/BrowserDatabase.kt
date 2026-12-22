@@ -289,6 +289,55 @@ class BrowserDatabase(context: Context) :
         writableDatabase.delete("bookmarks", "id = ?", arrayOf(id.toString()))
     }
 
+    fun searchHistory(query: String, limit: Int = 3): List<HistoryEntry> {
+        val q = query.trim()
+        if (q.isEmpty()) return emptyList()
+        val like = "%$q%"
+        val list = mutableListOf<HistoryEntry>()
+        readableDatabase.rawQuery(
+            "SELECT id, title, url, visited_at, visit_count FROM history " +
+                "WHERE title LIKE ? OR url LIKE ? ORDER BY visit_count DESC, visited_at DESC LIMIT ?",
+            arrayOf(like, like, limit.toString())
+        ).use { c ->
+            while (c.moveToNext()) {
+                list.add(
+                    HistoryEntry(
+                        id = c.getLong(0),
+                        title = c.getString(1),
+                        url = c.getString(2),
+                        visitedAt = c.getLong(3),
+                        visitCount = c.getInt(4)
+                    )
+                )
+            }
+        }
+        return list
+    }
+
+    fun searchBookmarks(query: String, limit: Int = 3): List<BookmarkEntry> {
+        val q = query.trim()
+        if (q.isEmpty()) return emptyList()
+        val like = "%$q%"
+        val list = mutableListOf<BookmarkEntry>()
+        readableDatabase.rawQuery(
+            "SELECT id, title, url, created_at FROM bookmarks " +
+                "WHERE title LIKE ? OR url LIKE ? ORDER BY created_at DESC LIMIT ?",
+            arrayOf(like, like, limit.toString())
+        ).use { c ->
+            while (c.moveToNext()) {
+                list.add(
+                    BookmarkEntry(
+                        id = c.getLong(0),
+                        title = c.getString(1),
+                        url = c.getString(2),
+                        createdAt = c.getLong(3)
+                    )
+                )
+            }
+        }
+        return list
+    }
+
     // --- Downloads ---
     fun insertDownloadTask(
         fileName: String,

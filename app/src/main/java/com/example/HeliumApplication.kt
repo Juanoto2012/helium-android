@@ -40,6 +40,7 @@ class HeliumApplication : Application() {
         super.onCreate()
         prefs = BrowserPreferences(this)
         prefs.applyThemeMode()
+        runCatching { com.google.android.material.color.DynamicColors.applyToActivitiesIfAvailable(this) }
         HeliumNotificationHelper.createChannels(this)
         database = BrowserDatabase(this)
         faviconStore = FaviconStore(this)
