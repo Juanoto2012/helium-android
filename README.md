@@ -17,6 +17,10 @@ An **unofficial** Android port inspired by [Helium Browser](https://github.com/i
 
 ## 📥 Installation
 
+[![Get it on Orion Store](https://raw.githubusercontent.com/RookieEnough/Orion-Store/main/assets/orion-badge.png)](https://rookieenough.github.io/Orion-Data/app/?id=helium-android)
+
+### OR
+
 1. Go to the **[Releases](../../releases)** section of this repository.
 2. Download the latest `.apk` file.
 3. On your Android device, enable **"Install from unknown sources"** if you haven't already.
