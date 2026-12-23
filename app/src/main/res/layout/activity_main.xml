@@ -12,472 +12,508 @@
         android:background="?attr/colorSurfaceContainerLow"
         android:orientation="vertical">
 
-    <!-- Traditional Chromium Android Top Omnibox Bar -->
-    <LinearLayout
-        android:id="@+id/topToolbar"
-        android:layout_width="match_parent"
-        android:layout_height="56dp"
-        android:background="?attr/colorSurfaceContainerLow"
-        android:elevation="1dp"
-        android:gravity="center_vertical"
-        android:orientation="horizontal"
-        android:paddingStart="12dp"
-        android:paddingEnd="4dp">
-
-        <!-- Spacious Rounded Pill Omnibox (#2D2D2D, 40dp visual height inside 48dp container) -->
+        <!-- Clean Chromium Android Top Bar (Unfocused) -->
         <LinearLayout
-            android:id="@+id/omniboxContainer"
-            android:layout_width="0dp"
-            android:layout_height="48dp"
-            android:layout_weight="1"
-            android:background="@drawable/bg_omnibox_pill"
+            android:id="@+id/topToolbar"
+            android:layout_width="match_parent"
+            android:layout_height="56dp"
+            android:background="?attr/colorSurfaceContainerLow"
+            android:elevation="1dp"
             android:gravity="center_vertical"
-            android:orientation="horizontal">
+            android:orientation="horizontal"
+            android:paddingStart="12dp"
+            android:paddingEnd="4dp">
 
-            <ImageButton
-                android:id="@+id/btnSecurity"
+            <!-- Calm Rounded Pill Omnibox Trigger (tap to open Chrome-style Omnibox Panel, swipe to switch tabs) -->
+            <LinearLayout
+                android:id="@+id/omniboxContainer"
+                android:layout_width="0dp"
+                android:layout_height="44dp"
+                android:layout_weight="1"
+                android:background="@drawable/bg_omnibox_pill"
+                android:clickable="true"
+                android:focusable="true"
+                android:foreground="?attr/selectableItemBackgroundBorderless"
+                android:gravity="center_vertical"
+                android:orientation="horizontal">
+
+                <ImageButton
+                    android:id="@+id/btnSecurity"
+                    android:layout_width="48dp"
+                    android:layout_height="48dp"
+                    android:background="?attr/selectableItemBackgroundBorderless"
+                    android:contentDescription="@string/cd_security_status"
+                    android:padding="15dp"
+                    android:scaleType="centerInside"
+                    android:src="@drawable/ic_lock"
+                    app:tint="?attr/colorOnSurfaceVariant" />
+
+                <TextView
+                    android:id="@+id/tvOmniboxDisplay"
+                    android:layout_width="0dp"
+                    android:layout_height="match_parent"
+                    android:layout_weight="1"
+                    android:ellipsize="end"
+                    android:gravity="center_vertical"
+                    android:maxLines="1"
+                    android:paddingEnd="14dp"
+                    android:singleLine="true"
+                    android:text="@string/ntp_search_hint"
+                    android:textColor="?attr/colorOnSurfaceVariant"
+                    android:textSize="15sp" />
+            </LinearLayout>
+
+            <!-- Helium Block Shield (counter shown only inside popover) -->
+            <FrameLayout
+                android:id="@+id/btnHeliumBlock"
                 android:layout_width="48dp"
                 android:layout_height="48dp"
                 android:background="?attr/selectableItemBackgroundBorderless"
-                android:contentDescription="@string/cd_security_status"
-                android:padding="15dp"
+                android:clickable="true"
+                android:contentDescription="@string/cd_helium_block"
+                android:focusable="true">
+
+                <ImageView
+                    android:id="@+id/ivShieldIcon"
+                    android:layout_width="22dp"
+                    android:layout_height="22dp"
+                    android:layout_gravity="center"
+                    android:importantForAccessibility="no"
+                    android:scaleType="fitCenter"
+                    android:src="@drawable/helium_logo" />
+            </FrameLayout>
+
+            <!-- Chromium Android Style Tab Switcher -->
+            <FrameLayout
+                android:id="@+id/btnTabSwitcher"
+                android:layout_width="48dp"
+                android:layout_height="48dp"
+                android:background="?attr/selectableItemBackgroundBorderless"
+                android:clickable="true"
+                android:contentDescription="@string/cd_tab_switcher"
+                android:focusable="true">
+
+                <TextView
+                    android:id="@+id/tvTabCount"
+                    android:layout_width="20dp"
+                    android:layout_height="20dp"
+                    android:layout_gravity="center"
+                    android:background="@drawable/bg_tab_count_box"
+                    android:gravity="center"
+                    android:text="1"
+                    android:textColor="?attr/colorOnSurface"
+                    android:textSize="11sp"
+                    android:textStyle="bold" />
+            </FrameLayout>
+
+            <!-- 3-Dot Menu -->
+            <ImageButton
+                android:id="@+id/btnMenu"
+                android:layout_width="48dp"
+                android:layout_height="48dp"
+                android:background="?attr/selectableItemBackgroundBorderless"
+                android:contentDescription="@string/cd_more_options"
+                android:padding="12dp"
                 android:scaleType="centerInside"
-                android:src="@drawable/ic_lock"
-                app:tint="?attr/colorOnSurfaceVariant" />
+                android:src="@drawable/ic_more_vert"
+                app:tint="?attr/colorOnSurface" />
+        </LinearLayout>
+
+        <!-- Subtle Toolbar Divider + 2dp Progress Bar -->
+        <FrameLayout
+            android:layout_width="match_parent"
+            android:layout_height="2dp"
+            android:background="?attr/colorSurfaceContainerLow">
+
+            <View
+                android:id="@+id/topToolbarDivider"
+                android:layout_width="match_parent"
+                android:layout_height="1dp"
+                android:layout_gravity="bottom"
+                android:alpha="0.55"
+                android:background="?attr/colorOutlineVariant" />
+
+            <com.google.android.material.progressindicator.LinearProgressIndicator
+                android:id="@+id/pageProgressBar"
+                android:layout_width="match_parent"
+                android:layout_height="2dp"
+                android:indeterminate="false"
+                android:max="100"
+                android:visibility="gone"
+                app:indicatorColor="?attr/colorPrimary"
+                app:trackColor="?attr/colorSurfaceContainerLow"
+                app:trackThickness="2dp" />
+        </FrameLayout>
+
+        <!-- Incognito Ephemeral Session Banner -->
+        <LinearLayout
+            android:id="@+id/incognitoStrip"
+            android:layout_width="match_parent"
+            android:layout_height="28dp"
+            android:background="@color/helium_omnibox_incognito"
+            android:gravity="center"
+            android:orientation="horizontal"
+            android:visibility="gone">
+
+            <ImageView
+                android:layout_width="14dp"
+                android:layout_height="14dp"
+                android:importantForAccessibility="no"
+                android:src="@drawable/ic_incognito"
+                app:tint="@color/helium_incognito_accent" />
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="6dp"
+                android:text="@string/incognito_banner"
+                android:textColor="@color/helium_incognito_accent"
+                android:textSize="11sp" />
+        </LinearLayout>
+
+        <!-- Find in Page Bar -->
+        <LinearLayout
+            android:id="@+id/findInPageBar"
+            android:layout_width="match_parent"
+            android:layout_height="48dp"
+            android:background="?attr/colorSurfaceContainer"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:paddingStart="12dp"
+            android:paddingEnd="4dp"
+            android:visibility="gone">
 
             <EditText
-                android:id="@+id/etOmnibox"
+                android:id="@+id/etFindQuery"
                 android:layout_width="0dp"
                 android:layout_height="match_parent"
                 android:layout_weight="1"
                 android:background="@android:color/transparent"
-                android:ellipsize="end"
-                android:hint="@string/omnibox_hint"
-                android:imeOptions="actionGo"
+                android:hint="Find in page…"
+                android:imeOptions="actionSearch"
                 android:importantForAutofill="no"
-                android:inputType="textUri|textNoSuggestions"
+                android:inputType="text"
                 android:maxLines="1"
-                android:paddingEnd="8dp"
-                android:selectAllOnFocus="true"
-                android:singleLine="true"
                 android:textColor="?attr/colorOnSurface"
                 android:textColorHint="?attr/colorOnSurfaceVariant"
-                android:textSize="15sp" />
-
-            <ImageButton
-                android:id="@+id/btnOmniboxVoice"
-                android:layout_width="48dp"
-                android:layout_height="48dp"
-                android:background="?attr/selectableItemBackgroundBorderless"
-                android:contentDescription="@string/cd_widget_voice_search"
-                android:padding="14dp"
-                android:scaleType="centerInside"
-                android:src="@drawable/ic_mic"
-                android:visibility="gone"
-                app:tint="?attr/colorOnSurfaceVariant" />
-
-            <ImageButton
-                android:id="@+id/btnOmniboxClear"
-                android:layout_width="48dp"
-                android:layout_height="48dp"
-                android:background="?attr/selectableItemBackgroundBorderless"
-                android:contentDescription="@string/cd_clear_search"
-                android:padding="14dp"
-                android:scaleType="centerInside"
-                android:src="@drawable/ic_close"
-                android:visibility="gone"
-                app:tint="?attr/colorOnSurfaceVariant" />
-        </LinearLayout>
-
-        <!-- Helium Block Shield (counter shown only inside popover) -->
-        <FrameLayout
-            android:id="@+id/btnHeliumBlock"
-            android:layout_width="48dp"
-            android:layout_height="48dp"
-            android:background="?attr/selectableItemBackgroundBorderless"
-            android:clickable="true"
-            android:contentDescription="@string/cd_helium_block"
-            android:focusable="true">
-
-            <ImageView
-                android:id="@+id/ivShieldIcon"
-                android:layout_width="22dp"
-                android:layout_height="22dp"
-                android:layout_gravity="center"
-                android:importantForAccessibility="no"
-                android:scaleType="fitCenter"
-                android:src="@drawable/helium_logo" />
-        </FrameLayout>
-
-        <!-- Chromium Android Style Tab Switcher -->
-        <FrameLayout
-            android:id="@+id/btnTabSwitcher"
-            android:layout_width="48dp"
-            android:layout_height="48dp"
-            android:background="?attr/selectableItemBackgroundBorderless"
-            android:clickable="true"
-            android:contentDescription="@string/cd_tab_switcher"
-            android:focusable="true">
+                android:textSize="14sp" />
 
             <TextView
-                android:id="@+id/tvTabCount"
-                android:layout_width="20dp"
-                android:layout_height="20dp"
-                android:layout_gravity="center"
-                android:background="@drawable/bg_tab_count_box"
-                android:gravity="center"
-                android:text="1"
-                android:textColor="?attr/colorOnSurface"
-                android:textSize="11sp"
-                android:textStyle="bold" />
-        </FrameLayout>
-
-        <!-- 3-Dot Menu -->
-        <ImageButton
-            android:id="@+id/btnMenu"
-            android:layout_width="48dp"
-            android:layout_height="48dp"
-            android:background="?attr/selectableItemBackgroundBorderless"
-            android:contentDescription="@string/cd_more_options"
-            android:padding="12dp"
-            android:scaleType="centerInside"
-            android:src="@drawable/ic_more_vert"
-            app:tint="?attr/colorOnSurface" />
-    </LinearLayout>
-
-    <!-- Subtle Toolbar Divider + 2dp Progress Bar -->
-    <FrameLayout
-        android:layout_width="match_parent"
-        android:layout_height="2dp"
-        android:background="?attr/colorSurfaceContainerLow">
-
-        <View
-            android:id="@+id/topToolbarDivider"
-            android:layout_width="match_parent"
-            android:layout_height="1dp"
-            android:layout_gravity="bottom"
-            android:alpha="0.55"
-            android:background="?attr/colorOutlineVariant" />
-
-        <com.google.android.material.progressindicator.LinearProgressIndicator
-            android:id="@+id/pageProgressBar"
-            android:layout_width="match_parent"
-            android:layout_height="2dp"
-            android:indeterminate="false"
-            android:max="100"
-            android:visibility="gone"
-            app:indicatorColor="?attr/colorPrimary"
-            app:trackColor="?attr/colorSurfaceContainerLow"
-            app:trackThickness="2dp" />
-    </FrameLayout>
-
-    <!-- Incognito Ephemeral Session Banner -->
-    <LinearLayout
-        android:id="@+id/incognitoStrip"
-        android:layout_width="match_parent"
-        android:layout_height="28dp"
-        android:background="@color/helium_omnibox_incognito"
-        android:gravity="center"
-        android:orientation="horizontal"
-        android:visibility="gone">
-
-        <ImageView
-            android:layout_width="14dp"
-            android:layout_height="14dp"
-            android:importantForAccessibility="no"
-            android:src="@drawable/ic_incognito"
-            app:tint="@color/helium_incognito_accent" />
-
-        <TextView
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_marginStart="6dp"
-            android:text="@string/incognito_banner"
-            android:textColor="@color/helium_incognito_accent"
-            android:textSize="11sp" />
-    </LinearLayout>
-
-    <!-- Find in Page Bar -->
-    <LinearLayout
-        android:id="@+id/findInPageBar"
-        android:layout_width="match_parent"
-        android:layout_height="48dp"
-        android:background="?attr/colorSurfaceContainer"
-        android:gravity="center_vertical"
-        android:orientation="horizontal"
-        android:paddingStart="12dp"
-        android:paddingEnd="4dp"
-        android:visibility="gone">
-
-        <EditText
-            android:id="@+id/etFindQuery"
-            android:layout_width="0dp"
-            android:layout_height="match_parent"
-            android:layout_weight="1"
-            android:background="@android:color/transparent"
-            android:hint="Find in page…"
-            android:imeOptions="actionSearch"
-            android:importantForAutofill="no"
-            android:inputType="text"
-            android:maxLines="1"
-            android:textColor="?attr/colorOnSurface"
-            android:textColorHint="?attr/colorOnSurfaceVariant"
-            android:textSize="14sp" />
-
-        <TextView
-            android:id="@+id/tvFindCount"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:paddingHorizontal="6dp"
-            android:text="0/0"
-            android:textColor="?attr/colorOnSurfaceVariant"
-            android:textSize="12sp" />
-
-        <ImageButton
-            android:id="@+id/btnFindPrev"
-            android:layout_width="48dp"
-            android:layout_height="48dp"
-            android:background="?attr/selectableItemBackgroundBorderless"
-            android:contentDescription="Previous match"
-            android:padding="12dp"
-            android:src="@drawable/ic_arrow_up"
-            app:tint="?attr/colorOnSurface" />
-
-        <ImageButton
-            android:id="@+id/btnFindNext"
-            android:layout_width="48dp"
-            android:layout_height="48dp"
-            android:background="?attr/selectableItemBackgroundBorderless"
-            android:contentDescription="Next match"
-            android:padding="12dp"
-            android:src="@drawable/ic_arrow_down"
-            app:tint="?attr/colorOnSurface" />
-
-        <ImageButton
-            android:id="@+id/btnFindClose"
-            android:layout_width="48dp"
-            android:layout_height="48dp"
-            android:background="?attr/selectableItemBackgroundBorderless"
-            android:contentDescription="Close find in page"
-            android:padding="12dp"
-            android:src="@drawable/ic_close"
-            app:tint="?attr/colorOnSurface" />
-    </LinearLayout>
-
-    <!-- Main Web / New Tab Content Area -->
-    <FrameLayout
-        android:id="@+id/contentContainer"
-        android:layout_width="match_parent"
-        android:layout_height="0dp"
-        android:layout_weight="1"
-        android:background="?attr/colorSurfaceContainerLowest">
-
-        <FrameLayout
-            android:id="@+id/webViewSlot"
-            android:layout_width="match_parent"
-            android:layout_height="match_parent" />
-
-        <include
-            android:id="@+id/newTabHomeInclude"
-            layout="@layout/layout_new_tab_home"
-            android:layout_width="match_parent"
-            android:layout_height="match_parent" />
-
-        <!-- Clean Native Error Retry State -->
-        <LinearLayout
-            android:id="@+id/webErrorState"
-            android:layout_width="match_parent"
-            android:layout_height="match_parent"
-            android:background="?attr/colorSurfaceContainerLowest"
-            android:clickable="true"
-            android:focusable="true"
-            android:gravity="center"
-            android:orientation="vertical"
-            android:paddingHorizontal="32dp"
-            android:visibility="gone">
-
-            <ImageView
-                android:layout_width="48dp"
-                android:layout_height="48dp"
-                android:importantForAccessibility="no"
-                android:src="@drawable/ic_globe"
-                app:tint="?attr/colorOnSurfaceVariant" />
-
-            <TextView
-                android:id="@+id/tvErrorTitle"
+                android:id="@+id/tvFindCount"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="16dp"
-                android:gravity="center"
-                android:text="@string/error_page_title"
-                android:textColor="?attr/colorOnSurface"
-                android:textSize="18sp"
-                android:textStyle="bold" />
-
-            <TextView
-                android:id="@+id/tvErrorMessage"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="8dp"
-                android:gravity="center"
+                android:paddingHorizontal="6dp"
+                android:text="0/0"
                 android:textColor="?attr/colorOnSurfaceVariant"
-                android:textSize="13sp" />
+                android:textSize="12sp" />
 
-            <com.google.android.material.button.MaterialButton
-                android:id="@+id/btnErrorRetry"
-                android:layout_width="wrap_content"
+            <ImageButton
+                android:id="@+id/btnFindPrev"
+                android:layout_width="48dp"
                 android:layout_height="48dp"
-                android:layout_marginTop="20dp"
-                android:paddingHorizontal="28dp"
-                android:text="@string/error_page_retry"
-                android:textAllCaps="false"
-                android:textColor="?attr/colorOnPrimary"
-                android:textSize="14sp"
-                app:backgroundTint="?attr/colorPrimary"
-                app:cornerRadius="24dp" />
+                android:background="?attr/selectableItemBackgroundBorderless"
+                android:contentDescription="Previous match"
+                android:padding="12dp"
+                android:src="@drawable/ic_arrow_up"
+                app:tint="?attr/colorOnSurface" />
+
+            <ImageButton
+                android:id="@+id/btnFindNext"
+                android:layout_width="48dp"
+                android:layout_height="48dp"
+                android:background="?attr/selectableItemBackgroundBorderless"
+                android:contentDescription="Next match"
+                android:padding="12dp"
+                android:src="@drawable/ic_arrow_down"
+                app:tint="?attr/colorOnSurface" />
+
+            <ImageButton
+                android:id="@+id/btnFindClose"
+                android:layout_width="48dp"
+                android:layout_height="48dp"
+                android:background="?attr/selectableItemBackgroundBorderless"
+                android:contentDescription="Close find in page"
+                android:padding="12dp"
+                android:src="@drawable/ic_close"
+                app:tint="?attr/colorOnSurface" />
         </LinearLayout>
 
-        <!-- Chromium Android Omnibox Overlay: Current Page Actions + Live Suggestions -->
-        <com.google.android.material.card.MaterialCardView
-            android:id="@+id/suggestionsCard"
+        <!-- Main Web / New Tab Content Area -->
+        <FrameLayout
+            android:id="@+id/contentContainer"
             android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginHorizontal="10dp"
-            android:layout_marginTop="4dp"
-            android:visibility="gone"
-            app:cardBackgroundColor="?attr/colorSurfaceContainer"
-            app:cardCornerRadius="20dp"
-            app:cardElevation="10dp"
-            app:strokeColor="?attr/colorOutlineVariant"
-            app:strokeWidth="1dp">
+            android:layout_height="0dp"
+            android:layout_weight="1"
+            android:background="?attr/colorSurfaceContainerLowest">
+
+            <FrameLayout
+                android:id="@+id/webViewSlot"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent" />
+
+            <include
+                android:id="@+id/newTabHomeInclude"
+                layout="@layout/layout_new_tab_home"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent" />
+
+            <!-- Clean Native Error Retry State -->
+            <LinearLayout
+                android:id="@+id/webErrorState"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
+                android:background="?attr/colorSurfaceContainerLowest"
+                android:clickable="true"
+                android:focusable="true"
+                android:gravity="center"
+                android:orientation="vertical"
+                android:paddingHorizontal="32dp"
+                android:visibility="gone">
+
+                <ImageView
+                    android:layout_width="48dp"
+                    android:layout_height="48dp"
+                    android:importantForAccessibility="no"
+                    android:src="@drawable/ic_globe"
+                    app:tint="?attr/colorOnSurfaceVariant" />
+
+                <TextView
+                    android:id="@+id/tvErrorTitle"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="16dp"
+                    android:gravity="center"
+                    android:text="@string/error_page_title"
+                    android:textColor="?attr/colorOnSurface"
+                    android:textSize="18sp"
+                    android:textStyle="bold" />
+
+                <TextView
+                    android:id="@+id/tvErrorMessage"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp"
+                    android:gravity="center"
+                    android:textColor="?attr/colorOnSurfaceVariant"
+                    android:textSize="13sp" />
+
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/btnErrorRetry"
+                    android:layout_width="wrap_content"
+                    android:layout_height="48dp"
+                    android:layout_marginTop="20dp"
+                    android:paddingHorizontal="28dp"
+                    android:text="@string/error_page_retry"
+                    android:textAllCaps="false"
+                    android:textColor="?attr/colorOnPrimary"
+                    android:textSize="14sp"
+                    app:backgroundTint="?attr/colorPrimary"
+                    app:cornerRadius="24dp" />
+            </LinearLayout>
+        </FrameLayout>
+
+    </LinearLayout>
+
+    <!-- Fullscreen Chrome Mobile Style Omnibox Panel -->
+    <LinearLayout
+        android:id="@+id/omniboxPanelOverlay"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:background="?attr/colorSurfaceContainerLowest"
+        android:clickable="true"
+        android:focusable="true"
+        android:orientation="vertical"
+        android:visibility="gone">
+
+        <!-- Dedicated Full-Width Search Bar -->
+        <LinearLayout
+            android:id="@+id/omniboxPanelTopBar"
+            android:layout_width="match_parent"
+            android:layout_height="60dp"
+            android:background="?attr/colorSurfaceContainerLow"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:paddingStart="4dp"
+            android:paddingEnd="12dp">
+
+            <ImageButton
+                android:id="@+id/btnOmniboxBack"
+                android:layout_width="48dp"
+                android:layout_height="48dp"
+                android:background="?attr/selectableItemBackgroundBorderless"
+                android:contentDescription="@string/setup_back"
+                android:padding="12dp"
+                android:scaleType="centerInside"
+                android:src="@drawable/ic_arrow_back"
+                app:tint="?attr/colorOnSurface" />
 
             <LinearLayout
-                android:layout_width="match_parent"
+                android:id="@+id/omniboxPanelPill"
+                android:layout_width="0dp"
+                android:layout_height="46dp"
+                android:layout_marginStart="4dp"
+                android:layout_weight="1"
+                android:background="@drawable/bg_omnibox_focused"
+                android:gravity="center_vertical"
+                android:orientation="horizontal"
+                android:paddingStart="16dp"
+                android:paddingEnd="2dp">
+
+                <EditText
+                    android:id="@+id/etOmniboxInput"
+                    android:layout_width="0dp"
+                    android:layout_height="match_parent"
+                    android:layout_weight="1"
+                    android:background="@android:color/transparent"
+                    android:hint="@string/ntp_search_hint"
+                    android:imeOptions="actionGo|flagNoExtractUi"
+                    android:importantForAutofill="no"
+                    android:inputType="textUri|textNoSuggestions"
+                    android:maxLines="1"
+                    android:paddingEnd="4dp"
+                    android:singleLine="true"
+                    android:textColor="?attr/colorOnSurface"
+                    android:textColorHint="?attr/colorOnSurfaceVariant"
+                    android:textSize="16sp" />
+
+                <ImageButton
+                    android:id="@+id/btnOmniboxPanelVoice"
+                    android:layout_width="48dp"
+                    android:layout_height="48dp"
+                    android:background="?attr/selectableItemBackgroundBorderless"
+                    android:contentDescription="@string/cd_widget_voice_search"
+                    android:padding="13dp"
+                    android:scaleType="centerInside"
+                    android:src="@drawable/ic_mic"
+                    app:tint="?attr/colorOnSurfaceVariant" />
+
+                <ImageButton
+                    android:id="@+id/btnOmniboxPanelClear"
+                    android:layout_width="48dp"
+                    android:layout_height="48dp"
+                    android:background="?attr/selectableItemBackgroundBorderless"
+                    android:contentDescription="@string/cd_clear_search"
+                    android:padding="13dp"
+                    android:scaleType="centerInside"
+                    android:src="@drawable/ic_close"
+                    android:visibility="gone"
+                    app:tint="?attr/colorOnSurfaceVariant" />
+            </LinearLayout>
+        </LinearLayout>
+
+        <View
+            android:layout_width="match_parent"
+            android:layout_height="1dp"
+            android:background="?attr/colorOutlineVariant" />
+
+        <!-- Current Page Row (Chrome Android style: Copy / Share / Edit) -->
+        <LinearLayout
+            android:id="@+id/omniboxCurrentPageHeader"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:background="?attr/colorSurfaceContainerLowest"
+            android:gravity="center_vertical"
+            android:minHeight="68dp"
+            android:orientation="horizontal"
+            android:paddingStart="16dp"
+            android:paddingTop="8dp"
+            android:paddingEnd="4dp"
+            android:paddingBottom="8dp"
+            android:visibility="gone">
+
+            <FrameLayout
+                android:layout_width="36dp"
+                android:layout_height="36dp"
+                android:background="@drawable/bg_shortcut_circle">
+
+                <ImageView
+                    android:id="@+id/ivCurrentPageIcon"
+                    android:layout_width="18dp"
+                    android:layout_height="18dp"
+                    android:layout_gravity="center"
+                    android:importantForAccessibility="no"
+                    android:src="@drawable/ic_globe"
+                    app:tint="?attr/colorOnSurfaceVariant" />
+            </FrameLayout>
+
+            <LinearLayout
+                android:layout_width="0dp"
                 android:layout_height="wrap_content"
+                android:layout_marginStart="12dp"
+                android:layout_weight="1"
                 android:orientation="vertical">
 
-                <!-- Current Page Row (Copy / Share / Edit) -->
-                <LinearLayout
-                    android:id="@+id/omniboxCurrentPageHeader"
+                <TextView
+                    android:id="@+id/tvCurrentPageTitle"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:gravity="center_vertical"
-                    android:minHeight="62dp"
-                    android:orientation="horizontal"
-                    android:paddingStart="14dp"
-                    android:paddingTop="6dp"
-                    android:paddingEnd="2dp"
-                    android:paddingBottom="6dp"
-                    android:visibility="gone">
+                    android:ellipsize="end"
+                    android:maxLines="1"
+                    android:textColor="?attr/colorOnSurface"
+                    android:textSize="14.5sp"
+                    android:textStyle="bold" />
 
-                    <ImageView
-                        android:id="@+id/ivCurrentPageIcon"
-                        android:layout_width="20dp"
-                        android:layout_height="20dp"
-                        android:layout_marginEnd="12dp"
-                        android:importantForAccessibility="no"
-                        android:src="@drawable/ic_globe"
-                        app:tint="?attr/colorOnSurfaceVariant" />
-
-                    <LinearLayout
-                        android:layout_width="0dp"
-                        android:layout_height="wrap_content"
-                        android:layout_weight="1"
-                        android:orientation="vertical">
-
-                        <TextView
-                            android:id="@+id/tvCurrentPageTitle"
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:ellipsize="end"
-                            android:maxLines="1"
-                            android:textColor="?attr/colorOnSurface"
-                            android:textSize="14sp" />
-
-                        <TextView
-                            android:id="@+id/tvCurrentPageUrl"
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:ellipsize="end"
-                            android:maxLines="1"
-                            android:textColor="?attr/colorOnSurfaceVariant"
-                            android:textSize="12sp" />
-                    </LinearLayout>
-
-                    <ImageButton
-                        android:id="@+id/btnCurrentPageCopy"
-                        android:layout_width="48dp"
-                        android:layout_height="48dp"
-                        android:background="?attr/selectableItemBackgroundBorderless"
-                        android:contentDescription="@string/cd_copy_url"
-                        android:padding="14dp"
-                        android:scaleType="centerInside"
-                        android:src="@drawable/ic_copy"
-                        app:tint="?attr/colorOnSurfaceVariant" />
-
-                    <ImageButton
-                        android:id="@+id/btnCurrentPageShare"
-                        android:layout_width="48dp"
-                        android:layout_height="48dp"
-                        android:background="?attr/selectableItemBackgroundBorderless"
-                        android:contentDescription="@string/cd_share_url"
-                        android:padding="14dp"
-                        android:scaleType="centerInside"
-                        android:src="@drawable/ic_share"
-                        app:tint="?attr/colorOnSurfaceVariant" />
-
-                    <ImageButton
-                        android:id="@+id/btnCurrentPageEdit"
-                        android:layout_width="48dp"
-                        android:layout_height="48dp"
-                        android:background="?attr/selectableItemBackgroundBorderless"
-                        android:contentDescription="@string/cd_edit_url"
-                        android:padding="14dp"
-                        android:scaleType="centerInside"
-                        android:src="@drawable/ic_edit"
-                        app:tint="?attr/colorOnSurfaceVariant" />
-                </LinearLayout>
-
-                <View
-                    android:id="@+id/omniboxSuggestionsDivider"
-                    android:layout_width="match_parent"
-                    android:layout_height="1dp"
-                    android:background="?attr/colorOutlineVariant"
-                    android:visibility="gone" />
-
-                <!-- Quick !Bang shortcut chips (shown on New Tab or when typing '!') -->
-                <HorizontalScrollView
-                    android:id="@+id/omniboxBangChipsScroll"
+                <TextView
+                    android:id="@+id/tvCurrentPageUrl"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:clipToPadding="false"
-                    android:overScrollMode="never"
-                    android:paddingHorizontal="12dp"
-                    android:paddingTop="2dp"
-                    android:paddingBottom="0dp"
-                    android:scrollbars="none"
-                    android:visibility="gone">
-
-                    <LinearLayout
-                        android:id="@+id/omniboxBangChipsRow"
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:gravity="center_vertical"
-                        android:orientation="horizontal" />
-                </HorizontalScrollView>
-
-                <androidx.recyclerview.widget.RecyclerView
-                    android:id="@+id/rvSuggestions"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:clipToPadding="false"
-                    android:nestedScrollingEnabled="true"
-                    android:overScrollMode="never"
-                    android:paddingVertical="4dp" />
+                    android:layout_marginTop="1dp"
+                    android:ellipsize="end"
+                    android:maxLines="1"
+                    android:textColor="?attr/colorOnSurfaceVariant"
+                    android:textSize="12sp" />
             </LinearLayout>
-        </com.google.android.material.card.MaterialCardView>
-    </FrameLayout>
 
+            <ImageButton
+                android:id="@+id/btnCurrentPageCopy"
+                android:layout_width="48dp"
+                android:layout_height="48dp"
+                android:background="?attr/selectableItemBackgroundBorderless"
+                android:contentDescription="@string/cd_copy_url"
+                android:padding="14dp"
+                android:scaleType="centerInside"
+                android:src="@drawable/ic_copy"
+                app:tint="?attr/colorOnSurfaceVariant" />
+
+            <ImageButton
+                android:id="@+id/btnCurrentPageShare"
+                android:layout_width="48dp"
+                android:layout_height="48dp"
+                android:background="?attr/selectableItemBackgroundBorderless"
+                android:contentDescription="@string/cd_share_url"
+                android:padding="14dp"
+                android:scaleType="centerInside"
+                android:src="@drawable/ic_share"
+                app:tint="?attr/colorOnSurfaceVariant" />
+
+            <ImageButton
+                android:id="@+id/btnCurrentPageEdit"
+                android:layout_width="48dp"
+                android:layout_height="48dp"
+                android:background="?attr/selectableItemBackgroundBorderless"
+                android:contentDescription="@string/cd_edit_url"
+                android:padding="14dp"
+                android:scaleType="centerInside"
+                android:src="@drawable/ic_edit"
+                app:tint="?attr/colorOnSurfaceVariant" />
+        </LinearLayout>
+
+        <View
+            android:id="@+id/omniboxSuggestionsDivider"
+            android:layout_width="match_parent"
+            android:layout_height="1dp"
+            android:background="?attr/colorOutlineVariant"
+            android:visibility="gone" />
+
+        <!-- Full-Height Clean Suggestions List -->
+        <androidx.recyclerview.widget.RecyclerView
+            android:id="@+id/rvSuggestions"
+            android:layout_width="match_parent"
+            android:layout_height="0dp"
+            android:layout_weight="1"
+            android:clipToPadding="false"
+            android:overScrollMode="ifContentScrolls"
+            android:paddingVertical="6dp" />
     </LinearLayout>
 
     <!-- Fullscreen Video Overlay (YouTube / HTML5) -->

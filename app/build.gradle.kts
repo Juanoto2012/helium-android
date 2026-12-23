@@ -15,8 +15,8 @@ android {
     applicationId = "com.jvn2012d.helium.android"
     minSdk = 24
     targetSdk = 36
-    versionCode = 4
-    versionName = "1.0.3"
+    versionCode = 5
+    versionName = "1.0.3-fix"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }

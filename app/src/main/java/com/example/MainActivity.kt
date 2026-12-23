@@ -37,8 +37,6 @@ import android.view.animation.DecelerateInterpolator
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
 import android.os.Message
-import android.content.ClipDescription
-import android.content.res.ColorStateList
 import android.webkit.CookieManager
 import android.webkit.DownloadListener
 import android.webkit.GeolocationPermissions
@@ -234,6 +232,11 @@ class MainActivity : AppCompatActivity() {
             view.setPadding(bars.left, bars.top, bars.right, bars.bottom)
             insets
         }
+        ViewCompat.setOnApplyWindowInsetsListener(binding.omniboxPanelOverlay) { view, insets ->
+            val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.ime())
+            view.setPadding(bars.left, bars.top, bars.right, bars.bottom)
+            insets
+        }
 
         setupOmnibox()
         setupTopBarActions()
@@ -351,10 +354,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun focusOmniboxForSearch() {
-        binding.etOmnibox.post {
-            binding.etOmnibox.requestFocus()
-            showKeyboard(binding.etOmnibox)
-        }
+        openOmniboxPanel(initialText = "", editingCurrentUrl = false)
     }
 
     private fun launchVoiceSearch() {
@@ -382,14 +382,13 @@ class MainActivity : AppCompatActivity() {
         suggestionsAdapter = SearchSuggestionAdapter(
             onSelect = { item ->
                 when (item.type) {
-                    SuggestionType.CLIPBOARD -> handlePasteAndGo()
                     SuggestionType.BANG -> {
                         suppressSuggestionWatcher = true
-                        binding.etOmnibox.setText(item.value)
-                        binding.etOmnibox.setSelection(item.value.length)
+                        binding.etOmniboxInput.setText(item.value)
+                        binding.etOmniboxInput.setSelection(item.value.length)
                         suppressSuggestionWatcher = false
-                        binding.etOmnibox.requestFocus()
-                        updateOmniboxActionIcons(item.value, hasFocus = true, isHomePage = false)
+                        binding.etOmniboxInput.requestFocus()
+                        updateOmniboxPanelIcons(item.value)
                         app.tabManager.getActiveTab()?.let { updateOmniboxOverlay(it, item.value) }
                     }
                     else -> submitOmnibox(item.value)
@@ -397,11 +396,11 @@ class MainActivity : AppCompatActivity() {
             },
             onFill = { item ->
                 suppressSuggestionWatcher = true
-                binding.etOmnibox.setText(item.value)
-                binding.etOmnibox.setSelection(item.value.length)
+                binding.etOmniboxInput.setText(item.value)
+                binding.etOmniboxInput.setSelection(item.value.length)
                 suppressSuggestionWatcher = false
-                binding.etOmnibox.requestFocus()
-                updateOmniboxActionIcons(item.value, hasFocus = true, isHomePage = false)
+                binding.etOmniboxInput.requestFocus()
+                updateOmniboxPanelIcons(item.value)
                 app.tabManager.getActiveTab()?.let { updateOmniboxOverlay(it, item.value.trim()) }
             }
         )
@@ -409,28 +408,9 @@ class MainActivity : AppCompatActivity() {
         binding.rvSuggestions.itemAnimator = null
         binding.rvSuggestions.adapter = suggestionsAdapter
 
-        binding.btnOmniboxVoice.setOnClickListener {
-            it.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
-            launchVoiceSearch()
-        }
-
-        binding.btnOmniboxClear.setOnClickListener {
-            it.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
-            isEditingCurrentUrl = true
-            binding.etOmnibox.setText("")
-            binding.etOmnibox.requestFocus()
-            showKeyboard(binding.etOmnibox)
-            val tab = app.tabManager.getActiveTab()
-            updateOmniboxActionIcons("", hasFocus = true, isHomePage = tab?.isHomePage == true)
-            if (tab != null) updateOmniboxOverlay(tab, "")
-        }
-
-        // Chromium Android horizontal swipe gesture on top omnibox bar to switch tabs smoothly
+        // Unfocused omnibox pill: tap to open Chrome-style full-screen panel, swipe horizontally to switch tabs
         val swipeThresholdPx = 56f * resources.displayMetrics.density
-        binding.etOmnibox.setOnTouchListener { view, event ->
-            if (binding.etOmnibox.hasFocus() || app.tabManager.getTabCount() <= 1) {
-                return@setOnTouchListener false
-            }
+        val pillTouchListener = View.OnTouchListener { view, event ->
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
                     toolbarSwipeStartX = event.rawX
@@ -438,15 +418,16 @@ class MainActivity : AppCompatActivity() {
                     false
                 }
                 MotionEvent.ACTION_MOVE -> {
-                    val dx = event.rawX - toolbarSwipeStartX
-                    if (!toolbarSwipeTriggered && kotlin.math.abs(dx) > swipeThresholdPx) {
-                        toolbarSwipeTriggered = true
-                        view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-                        switchAdjacentTab(step = if (dx < 0) 1 else -1)
-                        true
-                    } else {
-                        false
+                    if (app.tabManager.getTabCount() > 1) {
+                        val dx = event.rawX - toolbarSwipeStartX
+                        if (!toolbarSwipeTriggered && kotlin.math.abs(dx) > swipeThresholdPx) {
+                            toolbarSwipeTriggered = true
+                            view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                            switchAdjacentTab(step = if (dx < 0) 1 else -1)
+                            return@OnTouchListener true
+                        }
                     }
+                    false
                 }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                     val consumed = toolbarSwipeTriggered
@@ -456,17 +437,46 @@ class MainActivity : AppCompatActivity() {
                 else -> false
             }
         }
+        binding.omniboxContainer.setOnTouchListener(pillTouchListener)
+        binding.omniboxContainer.setOnClickListener {
+            openOmniboxPanel(initialText = "", editingCurrentUrl = false)
+        }
+        binding.tvOmniboxDisplay.setOnTouchListener(pillTouchListener)
+        binding.tvOmniboxDisplay.setOnClickListener {
+            openOmniboxPanel(initialText = "", editingCurrentUrl = false)
+        }
+
+        // Fullscreen Chrome Mobile Omnibox Panel controls
+        binding.btnOmniboxBack.setOnClickListener {
+            closeOmniboxPanel()
+        }
+
+        binding.btnOmniboxPanelVoice.setOnClickListener {
+            it.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+            closeOmniboxPanel()
+            launchVoiceSearch()
+        }
+
+        binding.btnOmniboxPanelClear.setOnClickListener {
+            it.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+            isEditingCurrentUrl = true
+            binding.etOmniboxInput.setText("")
+            binding.etOmniboxInput.requestFocus()
+            showKeyboard(binding.etOmniboxInput)
+            updateOmniboxPanelIcons("")
+            app.tabManager.getActiveTab()?.let { tab -> updateOmniboxOverlay(tab, "") }
+        }
 
         binding.btnCurrentPageCopy.setOnClickListener {
             val tab = app.tabManager.getActiveTab() ?: return@setOnClickListener
             it.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
             copyToClipboard(tab.url, getString(R.string.url_copied))
-            dismissOmniboxFocus()
+            closeOmniboxPanel()
         }
 
         binding.btnCurrentPageShare.setOnClickListener {
             val tab = app.tabManager.getActiveTab() ?: return@setOnClickListener
-            dismissOmniboxFocus()
+            closeOmniboxPanel()
             shareText(tab.url, tab.title.ifBlank { "Share link" })
         }
 
@@ -476,12 +486,12 @@ class MainActivity : AppCompatActivity() {
             binding.omniboxCurrentPageHeader.visibility = View.GONE
             binding.omniboxSuggestionsDivider.visibility = View.GONE
             suppressSuggestionWatcher = true
-            binding.etOmnibox.setText(tab.url)
-            binding.etOmnibox.setSelection(tab.url.length)
+            binding.etOmniboxInput.setText(tab.url)
+            binding.etOmniboxInput.setSelection(tab.url.length)
             suppressSuggestionWatcher = false
-            updateOmniboxActionIcons(tab.url, hasFocus = true, isHomePage = false)
-            binding.etOmnibox.requestFocus()
-            showKeyboard(binding.etOmnibox)
+            updateOmniboxPanelIcons(tab.url)
+            binding.etOmniboxInput.requestFocus()
+            showKeyboard(binding.etOmniboxInput)
             updateOmniboxOverlay(tab, tab.url)
         }
 
@@ -497,47 +507,22 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        binding.etOmnibox.setOnFocusChangeListener { _, hasFocus ->
-            val tab = app.tabManager.getActiveTab() ?: return@setOnFocusChangeListener
-            if (hasFocus) {
-                isEditingCurrentUrl = false
-                if (!tab.isIncognito) {
-                    binding.omniboxContainer.setBackgroundResource(R.drawable.bg_omnibox_focused)
-                }
-                binding.btnSecurity.setImageResource(R.drawable.ic_search)
-                binding.btnSecurity.setColorFilter(
-                    if (tab.isIncognito) Color.parseColor("#9E9E9E") else themeColor(com.google.android.material.R.attr.colorOnSurfaceVariant, R.color.helium_text_secondary)
-                )
-                suppressSuggestionWatcher = true
-                // Chromium Android behavior: clear input on focus when on a webpage and show Current Page card
-                binding.etOmnibox.setText("")
-                suppressSuggestionWatcher = false
-                updateOmniboxActionIcons("", hasFocus = true, isHomePage = tab.isHomePage)
-                updateOmniboxOverlay(tab, "")
-            } else {
-                isEditingCurrentUrl = false
-                hideSuggestions()
-                syncToolbarWithTab(tab)
-            }
-        }
-
-        binding.etOmnibox.addTextChangedListener(object : TextWatcher {
+        binding.etOmniboxInput.addTextChangedListener(object : TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
             override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
-                if (suppressSuggestionWatcher || !binding.etOmnibox.hasFocus()) return
+                if (suppressSuggestionWatcher || binding.omniboxPanelOverlay.visibility != View.VISIBLE) return
                 val tab = app.tabManager.getActiveTab() ?: return
                 val raw = s?.toString().orEmpty()
-                val query = raw.trim()
-                updateOmniboxActionIcons(raw, hasFocus = true, isHomePage = tab.isHomePage)
-                updateOmniboxOverlay(tab, query)
+                updateOmniboxPanelIcons(raw)
+                updateOmniboxOverlay(tab, raw.trim())
             }
             override fun afterTextChanged(s: Editable?) {}
         })
 
-        binding.etOmnibox.setOnEditorActionListener { _, actionId, event ->
+        binding.etOmniboxInput.setOnEditorActionListener { _, actionId, event ->
             val isEnter = event?.keyCode == KeyEvent.KEYCODE_ENTER && event.action == KeyEvent.ACTION_DOWN
             if (actionId == EditorInfo.IME_ACTION_GO || actionId == EditorInfo.IME_ACTION_SEARCH || isEnter) {
-                submitOmnibox(binding.etOmnibox.text.toString())
+                submitOmnibox(binding.etOmniboxInput.text.toString())
                 true
             } else {
                 false
@@ -545,31 +530,70 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun updateOmniboxActionIcons(text: String, hasFocus: Boolean, isHomePage: Boolean) {
+    private fun updateOmniboxPanelIcons(text: String) {
         val hasText = text.isNotEmpty()
-        binding.btnOmniboxClear.visibility = if (hasFocus && hasText) View.VISIBLE else View.GONE
-        binding.btnOmniboxVoice.visibility = if ((hasFocus && !hasText) || (!hasFocus && isHomePage)) View.VISIBLE else View.GONE
+        binding.btnOmniboxPanelClear.visibility = if (hasText) View.VISIBLE else View.GONE
+        binding.btnOmniboxPanelVoice.visibility = if (hasText) View.GONE else View.VISIBLE
     }
 
-    private fun hasClipboardText(): Boolean {
-        return runCatching {
-            val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-            val desc = cm.primaryClipDescription ?: return false
-            desc.hasMimeType(ClipDescription.MIMETYPE_TEXT_PLAIN) ||
-                desc.hasMimeType(ClipDescription.MIMETYPE_TEXT_HTML)
-        }.getOrDefault(false)
+    private fun isOmniboxOpen(): Boolean {
+        return ::binding.isInitialized && binding.omniboxPanelOverlay.visibility == View.VISIBLE
     }
 
-    private fun handlePasteAndGo() {
-        val text = runCatching {
-            val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-            cm.primaryClip?.getItemAt(0)?.coerceToText(this)?.toString()?.trim().orEmpty()
-        }.getOrDefault("")
-        if (text.isBlank()) {
-            Toast.makeText(this, getString(R.string.clipboard_empty), Toast.LENGTH_SHORT).show()
-            return
+    private fun openOmniboxPanel(initialText: String = "", editingCurrentUrl: Boolean = false) {
+        val tab = app.tabManager.getActiveTab() ?: return
+        isEditingCurrentUrl = editingCurrentUrl
+        val panel = binding.omniboxPanelOverlay
+        val dp10 = 10f * resources.displayMetrics.density
+
+        suppressSuggestionWatcher = true
+        binding.etOmniboxInput.setText(initialText)
+        binding.etOmniboxInput.setSelection(initialText.length)
+        suppressSuggestionWatcher = false
+        updateOmniboxPanelIcons(initialText)
+        updateOmniboxOverlay(tab, initialText.trim())
+
+        if (panel.visibility != View.VISIBLE) {
+            panel.alpha = 0f
+            panel.translationY = dp10
+            panel.visibility = View.VISIBLE
         }
-        submitOmnibox(text)
+        panel.animate().cancel()
+        panel.animate()
+            .alpha(1f)
+            .translationY(0f)
+            .setDuration(170L)
+            .setInterpolator(DecelerateInterpolator())
+            .start()
+
+        binding.etOmniboxInput.post {
+            binding.etOmniboxInput.requestFocus()
+            showKeyboard(binding.etOmniboxInput)
+        }
+    }
+
+    private fun closeOmniboxPanel() {
+        suggestionJob?.cancel()
+        isEditingCurrentUrl = false
+        val panel = binding.omniboxPanelOverlay
+        binding.etOmniboxInput.clearFocus()
+        hideKeyboard(binding.etOmniboxInput)
+        if (panel.visibility != View.VISIBLE) return
+        val dp8 = 8f * resources.displayMetrics.density
+        panel.animate().cancel()
+        panel.animate()
+            .alpha(0f)
+            .translationY(dp8)
+            .setDuration(130L)
+            .withEndAction {
+                panel.visibility = View.GONE
+                panel.alpha = 1f
+                panel.translationY = 0f
+                suggestionsAdapter.submitSuggestions(emptyList(), "")
+                binding.omniboxCurrentPageHeader.visibility = View.GONE
+                binding.omniboxSuggestionsDivider.visibility = View.GONE
+            }
+            .start()
     }
 
     private fun switchAdjacentTab(step: Int) {
@@ -593,123 +617,6 @@ class MainActivity : AppCompatActivity() {
             .start()
     }
 
-    private fun showSuggestionsCard() {
-        val card = binding.suggestionsCard
-        if (card.visibility == View.VISIBLE && card.alpha == 1f) return
-        val dp8 = 8f * resources.displayMetrics.density
-        if (card.visibility != View.VISIBLE) {
-            card.alpha = 0f
-            card.translationY = -dp8
-            card.visibility = View.VISIBLE
-        }
-        card.animate().cancel()
-        card.animate()
-            .alpha(1f)
-            .translationY(0f)
-            .setDuration(170L)
-            .setInterpolator(DecelerateInterpolator())
-            .start()
-    }
-
-    private fun renderQuickBangChips(show: Boolean, filterQuery: String = "") {
-        val scroll = binding.omniboxBangChipsScroll
-        val row = binding.omniboxBangChipsRow
-        if (!show || !app.services.bangsEnabled) {
-            scroll.visibility = View.GONE
-            return
-        }
-        val lower = filterQuery.trim().lowercase().removePrefix("!")
-        val bangs = app.services.getAllBangs()
-            .let { list ->
-                if (lower.isEmpty()) list.take(7)
-                else list.filter { it.trigger.lowercase().contains(lower) || it.name.lowercase().contains(lower) }.take(7)
-            }
-        if (bangs.isEmpty()) {
-            scroll.visibility = View.GONE
-            return
-        }
-
-        row.removeAllViews()
-        val dp4 = (4 * resources.displayMetrics.density).toInt()
-        val dp8 = (8 * resources.displayMetrics.density).toInt()
-        val dp12 = (12 * resources.displayMetrics.density).toInt()
-        val dp34 = (34 * resources.displayMetrics.density).toInt()
-        val dp48 = (48 * resources.displayMetrics.density).toInt()
-        val bgColor = themeColor(com.google.android.material.R.attr.colorSurfaceContainerHigh, R.color.helium_omnibox_bg)
-        val strokeColor = themeColor(com.google.android.material.R.attr.colorOutlineVariant, R.color.helium_border_subtle)
-        val textColor = themeColor(com.google.android.material.R.attr.colorOnSurface, R.color.helium_text_primary)
-        val accentColor = themeColor(com.google.android.material.R.attr.colorPrimary, R.color.helium_blue_light)
-
-        for (bang in bangs) {
-            val wrapper = FrameLayout(this).apply {
-                minimumHeight = dp48
-                isClickable = true
-                isFocusable = true
-                layoutParams = LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.WRAP_CONTENT,
-                    dp48
-                ).apply { marginEnd = dp8 }
-                setOnClickListener {
-                    it.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
-                    val value = "${bang.trigger} "
-                    suppressSuggestionWatcher = true
-                    binding.etOmnibox.setText(value)
-                    binding.etOmnibox.setSelection(value.length)
-                    suppressSuggestionWatcher = false
-                    binding.etOmnibox.requestFocus()
-                    showKeyboard(binding.etOmnibox)
-                    updateOmniboxActionIcons(value, hasFocus = true, isHomePage = false)
-                }
-            }
-            val chip = com.google.android.material.card.MaterialCardView(this).apply {
-                radius = 17f * resources.displayMetrics.density
-                cardElevation = 0f
-                strokeWidth = (1 * resources.displayMetrics.density).toInt().coerceAtLeast(1)
-                setCardBackgroundColor(bgColor)
-                setStrokeColor(ColorStateList.valueOf(strokeColor))
-                isClickable = false
-                isFocusable = false
-                layoutParams = FrameLayout.LayoutParams(
-                    ViewGroup.LayoutParams.WRAP_CONTENT,
-                    dp34,
-                    Gravity.CENTER_VERTICAL
-                )
-            }
-            val tv = TextView(this).apply {
-                val label = "${bang.trigger}  ${bang.name}"
-                val span = android.text.SpannableString(label)
-                span.setSpan(
-                    android.text.style.ForegroundColorSpan(accentColor),
-                    0,
-                    bang.trigger.length,
-                    android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
-                )
-                span.setSpan(
-                    android.text.style.StyleSpan(android.graphics.Typeface.BOLD),
-                    0,
-                    bang.trigger.length,
-                    android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
-                )
-                text = span
-                setTextColor(textColor)
-                textSize = 12f
-                gravity = Gravity.CENTER_VERTICAL
-                setPadding(dp12, dp4, dp12, dp4)
-            }
-            chip.addView(tv)
-            wrapper.addView(chip)
-            row.addView(wrapper)
-        }
-        scroll.visibility = View.VISIBLE
-    }
-
-    private fun dismissOmniboxFocus() {
-        hideSuggestions()
-        binding.btnOmniboxClear.visibility = View.GONE
-        binding.etOmnibox.clearFocus()
-        hideKeyboard(binding.etOmnibox)
-    }
-
     private fun updateOmniboxOverlay(tab: BrowserTab, query: String) {
         suggestionJob?.cancel()
         val showCurrentPageHeader = !tab.isHomePage && query.isEmpty() && !isEditingCurrentUrl
@@ -724,28 +631,21 @@ class MainActivity : AppCompatActivity() {
                 binding.ivCurrentPageIcon.setColorFilter(themeColor(com.google.android.material.R.attr.colorOnSurfaceVariant, R.color.helium_text_secondary))
             }
             binding.omniboxCurrentPageHeader.visibility = View.VISIBLE
-            renderQuickBangChips(false)
-            val emptyExtras = mutableListOf<OmniboxSuggestion>()
-            if (hasClipboardText()) {
-                emptyExtras.add(
+            val recentItems = if (!tab.isIncognito) {
+                app.database.getTopVisitedSites(5).map { entry ->
                     OmniboxSuggestion(
-                        title = getString(R.string.omnibox_paste_and_go),
-                        value = "__paste__",
-                        subtitle = getString(R.string.omnibox_paste_subtitle),
-                        type = SuggestionType.CLIPBOARD
+                        title = entry.title.ifBlank { app.services.formatCleanDomain(entry.url) },
+                        value = entry.url,
+                        subtitle = app.services.formatCleanDomain(entry.url),
+                        type = SuggestionType.HISTORY
                     )
-                )
-            }
-            if (emptyExtras.isNotEmpty()) {
-                binding.omniboxSuggestionsDivider.visibility = View.VISIBLE
-                suggestionsAdapter.submitSuggestions(emptyExtras, "")
-                binding.rvSuggestions.visibility = View.VISIBLE
+                }
             } else {
-                binding.omniboxSuggestionsDivider.visibility = View.GONE
-                suggestionsAdapter.submitSuggestions(emptyList(), "")
-                binding.rvSuggestions.visibility = View.GONE
+                emptyList()
             }
-            showSuggestionsCard()
+            binding.omniboxSuggestionsDivider.visibility = if (recentItems.isNotEmpty()) View.VISIBLE else View.GONE
+            suggestionsAdapter.submitSuggestions(recentItems, "")
+            binding.rvSuggestions.visibility = if (recentItems.isNotEmpty()) View.VISIBLE else View.GONE
             return
         }
 
@@ -753,53 +653,27 @@ class MainActivity : AppCompatActivity() {
         binding.omniboxSuggestionsDivider.visibility = View.GONE
 
         if (query.isEmpty()) {
-            val starterItems = mutableListOf<OmniboxSuggestion>()
-            if (hasClipboardText()) {
-                starterItems.add(
+            val starterItems = if (!tab.isIncognito) {
+                app.database.getTopVisitedSites(6).map { entry ->
                     OmniboxSuggestion(
-                        title = getString(R.string.omnibox_paste_and_go),
-                        value = "__paste__",
-                        subtitle = getString(R.string.omnibox_paste_subtitle),
-                        type = SuggestionType.CLIPBOARD
-                    )
-                )
-            }
-            if (!tab.isIncognito) {
-                for (entry in app.database.getTopVisitedSites(3)) {
-                    starterItems.add(
-                        OmniboxSuggestion(
-                            title = entry.title.ifBlank { app.services.formatCleanDomain(entry.url) },
-                            value = entry.url,
-                            subtitle = app.services.formatCleanDomain(entry.url),
-                            type = SuggestionType.HISTORY
-                        )
+                        title = entry.title.ifBlank { app.services.formatCleanDomain(entry.url) },
+                        value = entry.url,
+                        subtitle = app.services.formatCleanDomain(entry.url),
+                        type = SuggestionType.HISTORY
                     )
                 }
-            }
-            renderQuickBangChips(true, "")
-            if (starterItems.isNotEmpty() || binding.omniboxBangChipsScroll.visibility == View.VISIBLE) {
-                suggestionsAdapter.submitSuggestions(starterItems, "")
-                binding.rvSuggestions.visibility = if (starterItems.isNotEmpty()) View.VISIBLE else View.GONE
-                showSuggestionsCard()
             } else {
-                hideSuggestions()
+                emptyList()
             }
+            suggestionsAdapter.submitSuggestions(starterItems, "")
+            binding.rvSuggestions.visibility = if (starterItems.isNotEmpty()) View.VISIBLE else View.GONE
             return
         }
 
         val isBangQuery = query.startsWith("!")
-        renderQuickBangChips(isBangQuery, query)
-
         val localItems = buildLocalSuggestions(query)
-        if (localItems.isNotEmpty() || isBangQuery) {
-            suggestionsAdapter.submitSuggestions(localItems, query)
-            binding.rvSuggestions.visibility = if (localItems.isNotEmpty()) View.VISIBLE else View.GONE
-            showSuggestionsCard()
-        } else {
-            suggestionsAdapter.submitSuggestions(emptyList(), query)
-            binding.rvSuggestions.visibility = View.GONE
-            binding.suggestionsCard.visibility = View.GONE
-        }
+        suggestionsAdapter.submitSuggestions(localItems, query)
+        binding.rvSuggestions.visibility = if (localItems.isNotEmpty()) View.VISIBLE else View.GONE
 
         val isFullScheme = query.startsWith("http://", ignoreCase = true) ||
             query.startsWith("https://", ignoreCase = true) ||
@@ -811,7 +685,7 @@ class MainActivity : AppCompatActivity() {
         suggestionJob = lifecycleScope.launch {
             delay(120L)
             val remote = SearchSuggestionClient.fetchSuggestions(query)
-            if (!binding.etOmnibox.hasFocus() || binding.etOmnibox.text.toString().trim() != query) {
+            if (!isOmniboxOpen() || binding.etOmniboxInput.text.toString().trim() != query) {
                 return@launch
             }
             val merged = mutableListOf<OmniboxSuggestion>()
@@ -822,15 +696,10 @@ class MainActivity : AppCompatActivity() {
                 if (seen.add(key)) {
                     merged.add(OmniboxSuggestion(title = term, value = term, type = SuggestionType.QUERY))
                 }
-                if (merged.size >= 8) break
+                if (merged.size >= 10) break
             }
-            if (merged.isEmpty()) {
-                hideSuggestions()
-            } else {
-                suggestionsAdapter.submitSuggestions(merged, query)
-                binding.rvSuggestions.visibility = View.VISIBLE
-                showSuggestionsCard()
-            }
+            suggestionsAdapter.submitSuggestions(merged, query)
+            binding.rvSuggestions.visibility = if (merged.isNotEmpty()) View.VISIBLE else View.GONE
         }
     }
 
@@ -959,14 +828,9 @@ class MainActivity : AppCompatActivity() {
     private fun hideSuggestions() {
         suggestionJob?.cancel()
         if (::binding.isInitialized) {
-            binding.suggestionsCard.animate().cancel()
             binding.omniboxCurrentPageHeader.visibility = View.GONE
             binding.omniboxSuggestionsDivider.visibility = View.GONE
-            binding.omniboxBangChipsScroll.visibility = View.GONE
             binding.rvSuggestions.visibility = View.GONE
-            binding.suggestionsCard.visibility = View.GONE
-            binding.suggestionsCard.alpha = 1f
-            binding.suggestionsCard.translationY = 0f
         }
         if (::suggestionsAdapter.isInitialized) {
             suggestionsAdapter.submitSuggestions(emptyList(), "")
@@ -1163,10 +1027,8 @@ class MainActivity : AppCompatActivity() {
                     binding.btnFindClose.performClick()
                     return
                 }
-                if (binding.suggestionsCard.visibility == View.VISIBLE || binding.etOmnibox.hasFocus()) {
-                    hideSuggestions()
-                    binding.etOmnibox.clearFocus()
-                    hideKeyboard(binding.etOmnibox)
+                if (isOmniboxOpen()) {
+                    closeOmniboxPanel()
                     return
                 }
                 val tab = app.tabManager.getActiveTab()
@@ -1217,9 +1079,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun submitOmnibox(rawInput: String) {
-        hideSuggestions()
-        hideKeyboard(binding.etOmnibox)
-        binding.etOmnibox.clearFocus()
+        closeOmniboxPanel()
         when (val target = app.services.resolveInput(rawInput)) {
             is NavigationTarget.NewTabHome -> {
                 val tab = app.tabManager.getActiveTab() ?: return
@@ -1884,12 +1744,11 @@ class MainActivity : AppCompatActivity() {
         }, WebPolyfills.NOTIFICATION_JS_INTERFACE)
 
         webView.addJavascriptInterface(object {
-            @JavascriptInterface
-            fun onMediaMetadataChanged(
+            private fun dispatchMediaUpdate(
                 title: String?,
                 artist: String?,
                 album: String?,
-                artworkUrl: String?,
+                artworkCandidates: List<String>,
                 playing: Boolean,
                 durationMs: Long,
                 positionMs: Long,
@@ -1899,7 +1758,6 @@ class MainActivity : AppCompatActivity() {
                     val safeTitle = title?.take(140)?.trim().orEmpty()
                     val safeArtist = artist?.take(120)?.trim().orEmpty()
                     val safeAlbum = album?.take(120)?.trim().orEmpty()
-                    val safeArtwork = artworkUrl?.trim().orEmpty()
                     if (playing) {
                         isMediaPlaying = true
                         mediaPlayingTabId = tab.id
@@ -1911,7 +1769,8 @@ class MainActivity : AppCompatActivity() {
                                     title = lastMediaTitle,
                                     artist = lastMediaArtist,
                                     album = safeAlbum.ifBlank { app.services.formatCleanDomain(tab.url) },
-                                    artworkUrl = safeArtwork,
+                                    artworkCandidates = artworkCandidates,
+                                    pageUrl = tab.url,
                                     isPlaying = true,
                                     durationMs = durationMs,
                                     positionMs = positionMs,
@@ -1930,7 +1789,8 @@ class MainActivity : AppCompatActivity() {
                                     title = shownTitle,
                                     artist = shownArtist,
                                     album = safeAlbum.ifBlank { app.services.formatCleanDomain(tab.url) },
-                                    artworkUrl = safeArtwork,
+                                    artworkCandidates = artworkCandidates,
+                                    pageUrl = tab.url,
                                     isPlaying = false,
                                     durationMs = durationMs,
                                     positionMs = positionMs,
@@ -1944,8 +1804,46 @@ class MainActivity : AppCompatActivity() {
             }
 
             @JavascriptInterface
+            fun onMediaMetadataJson(
+                title: String?,
+                artist: String?,
+                album: String?,
+                artworkUrlsJson: String?,
+                playing: Boolean,
+                durationMs: Long,
+                positionMs: Long,
+                playbackRate: Float
+            ) {
+                val list = runCatching {
+                    val arr = org.json.JSONArray(artworkUrlsJson ?: "[]")
+                    buildList {
+                        for (i in 0 until arr.length()) {
+                            val u = arr.optString(i)?.trim().orEmpty()
+                            if (u.isNotEmpty()) add(u)
+                        }
+                    }
+                }.getOrDefault(emptyList())
+                dispatchMediaUpdate(title, artist, album, list, playing, durationMs, positionMs, playbackRate)
+            }
+
+            @JavascriptInterface
+            fun onMediaMetadataChanged(
+                title: String?,
+                artist: String?,
+                album: String?,
+                artworkUrl: String?,
+                playing: Boolean,
+                durationMs: Long,
+                positionMs: Long,
+                playbackRate: Float
+            ) {
+                val list = if (artworkUrl.isNullOrBlank()) emptyList() else listOf(artworkUrl)
+                dispatchMediaUpdate(title, artist, album, list, playing, durationMs, positionMs, playbackRate)
+            }
+
+            @JavascriptInterface
             fun onMediaStateChanged(title: String?, artist: String?, playing: Boolean) {
-                onMediaMetadataChanged(title, artist, "", "", playing, -1L, 0L, 1f)
+                dispatchMediaUpdate(title, artist, "", emptyList(), playing, -1L, 0L, 1f)
             }
         }, WebPolyfills.MEDIA_JS_INTERFACE)
     }
@@ -2179,15 +2077,13 @@ class MainActivity : AppCompatActivity() {
         binding.omniboxContainer.setBackgroundResource(
             if (tab.isIncognito) R.drawable.bg_omnibox_incognito else R.drawable.bg_omnibox_pill
         )
-        if (tab.isIncognito) {
-            binding.etOmnibox.setTextColor(Color.parseColor("#E3E3E3"))
-            binding.etOmnibox.setHintTextColor(Color.parseColor("#9E9E9E"))
-            binding.btnOmniboxVoice.setColorFilter(Color.parseColor("#9E9E9E"))
-        } else {
-            binding.etOmnibox.setTextColor(themeColor(com.google.android.material.R.attr.colorOnSurface, R.color.helium_text_primary))
-            binding.etOmnibox.setHintTextColor(themeColor(com.google.android.material.R.attr.colorOnSurfaceVariant, R.color.helium_text_secondary))
-            binding.btnOmniboxVoice.setColorFilter(themeColor(com.google.android.material.R.attr.colorOnSurfaceVariant, R.color.helium_text_secondary))
+        val displayColor = when {
+            tab.isIncognito && tab.isHomePage -> Color.parseColor("#9E9E9E")
+            tab.isIncognito -> Color.parseColor("#E3E3E3")
+            tab.isHomePage -> themeColor(com.google.android.material.R.attr.colorOnSurfaceVariant, R.color.helium_text_secondary)
+            else -> themeColor(com.google.android.material.R.attr.colorOnSurface, R.color.helium_text_primary)
         }
+        binding.tvOmniboxDisplay.setTextColor(displayColor)
 
         val isHttps = tab.url.startsWith("https://", ignoreCase = true)
         when {
@@ -2209,18 +2105,15 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        if (!binding.etOmnibox.hasFocus()) {
-            renderOmniboxUnfocused(tab)
-            updateOmniboxActionIcons("", hasFocus = false, isHomePage = tab.isHomePage)
-        }
+        renderOmniboxUnfocused(tab)
         updateBlockBadge(tab)
     }
 
     private fun renderOmniboxUnfocused(tab: BrowserTab) {
         if (tab.isHomePage) {
-            binding.etOmnibox.setText("")
+            binding.tvOmniboxDisplay.text = getString(R.string.ntp_search_hint)
         } else {
-            binding.etOmnibox.setText(app.services.formatCleanDomain(tab.url))
+            binding.tvOmniboxDisplay.text = app.services.formatCleanDomain(tab.url)
         }
     }
 

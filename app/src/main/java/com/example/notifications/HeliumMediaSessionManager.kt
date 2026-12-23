@@ -9,9 +9,6 @@ import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.Rect
-import android.media.AudioAttributes
-import android.media.AudioFocusRequest
-import android.media.AudioManager
 import android.media.MediaMetadata
 import android.media.session.MediaSession
 import android.media.session.PlaybackState
@@ -34,7 +31,8 @@ data class MediaPlaybackInfo(
     val title: String,
     val artist: String,
     val album: String,
-    val artworkUrl: String,
+    val artworkCandidates: List<String>,
+    val pageUrl: String,
     val isPlaying: Boolean,
     val durationMs: Long,
     val positionMs: Long,
@@ -54,27 +52,25 @@ sealed interface MediaControlCommand {
 
 /**
  * Native Android Media Player integration using platform MediaSession + Notification.MediaStyle.
- * Displays album art, title, artist, interactive seek bar, and transport controls in the
- * notification shade, lock screen, Quick Settings media carousel, and Bluetooth devices
- * without adding any external media dependencies.
+ *
+ * IMPORTANT: Intentionally does NOT request Android AudioFocus! Chromium/WebView already manages
+ * AudioFocus internally for HTML5 <video>/<audio>; requesting focus a second time from the host
+ * app causes the two focus requests to steal focus from each other and pause playback immediately.
  */
 class HeliumMediaSessionManager(
-    private val context: Context,
+    context: Context,
     private val onCommand: (MediaControlCommand) -> Unit
 ) {
     private val appContext = context.applicationContext
-    private val audioManager = appContext.getSystemService(Context.AUDIO_SERVICE) as AudioManager
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
     private var mediaSession: MediaSession? = null
-    private var audioFocusRequest: AudioFocusRequest? = null
-    private var hasAudioFocus = false
     private var artworkJob: Job? = null
 
     private var currentTitle = ""
     private var currentArtist = ""
     private var currentAlbum = ""
-    private var currentArtworkUrl = ""
+    private var currentArtworkKey = ""
     private var currentArtworkBitmap: Bitmap? = null
     private var currentDurationMs = -1L
     private var currentPositionMs = 0L
@@ -87,27 +83,11 @@ class HeliumMediaSessionManager(
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Bitmap>?): Boolean = size > 6
     }
 
-    private val audioFocusListener = AudioManager.OnAudioFocusChangeListener { focusChange ->
-        when (focusChange) {
-            AudioManager.AUDIOFOCUS_LOSS,
-            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> {
-                if (currentIsPlaying) {
-                    hasAudioFocus = false
-                    onCommand(MediaControlCommand.Pause)
-                }
-            }
-            AudioManager.AUDIOFOCUS_GAIN -> {
-                hasAudioFocus = true
-            }
-        }
-    }
-
     private fun ensureSession(): MediaSession {
         mediaSession?.let { return it }
         return MediaSession(appContext, "HeliumMediaSession").apply {
             setCallback(object : MediaSession.Callback() {
                 override fun onPlay() {
-                    requestAudioFocus()
                     onCommand(MediaControlCommand.Play)
                 }
 
@@ -154,6 +134,7 @@ class HeliumMediaSessionManager(
         val cleanedArtist = info.artist.trim().ifBlank { info.album.trim().ifBlank { currentArtist } }
         val cleanedAlbum = info.album.trim().ifBlank { currentAlbum }
 
+        val trackChanged = cleanedTitle != currentTitle && currentTitle.isNotEmpty()
         val metadataChanged = cleanedTitle != currentTitle ||
             cleanedArtist != currentArtist ||
             cleanedAlbum != currentAlbum ||
@@ -165,7 +146,7 @@ class HeliumMediaSessionManager(
         currentAlbum = cleanedAlbum
         if (info.durationMs > 0L) {
             currentDurationMs = info.durationMs
-        } else if (metadataChanged && info.durationMs <= 0L) {
+        } else if (trackChanged) {
             currentDurationMs = -1L
         }
         currentPositionMs = info.positionMs.coerceAtLeast(0L).let { pos ->
@@ -179,35 +160,39 @@ class HeliumMediaSessionManager(
             session.isActive = true
             sessionActive = true
         }
-        if (currentIsPlaying) {
-            requestAudioFocus()
-        }
 
-        val normalizedArtUrl = info.artworkUrl.trim()
-        if (normalizedArtUrl.isNotEmpty() && normalizedArtUrl != currentArtworkUrl) {
-            currentArtworkUrl = normalizedArtUrl
-            val cached = artworkCache[normalizedArtUrl]
-            if (cached != null && !cached.isRecycled) {
+        val candidates = info.artworkCandidates
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .distinct()
+        val artKey = candidates.joinToString("|")
+
+        if (candidates.isNotEmpty() && artKey != currentArtworkKey) {
+            currentArtworkKey = artKey
+            val cached = candidates.firstNotNullOfOrNull { url ->
+                artworkCache[url]?.takeIf { !it.isRecycled }
+            }
+            if (cached != null) {
                 currentArtworkBitmap = cached
                 publishMetadataAndNotification(forceNotification = true)
             } else {
-                // Immediately show placeholder/favicon while artwork loads
-                if (currentArtworkBitmap == null || currentArtworkBitmap?.isRecycled == true) {
+                // Show clean placeholder while real MediaSession artwork downloads
+                if (trackChanged || currentArtworkBitmap == null || currentArtworkBitmap?.isRecycled == true) {
                     currentArtworkBitmap = buildFallbackArtwork(info.fallbackFavicon)
                 }
                 publishMetadataAndNotification(forceNotification = true)
-                fetchArtworkAsync(normalizedArtUrl, info.fallbackFavicon)
+                fetchArtworkAsync(artKey, candidates, info.pageUrl, info.fallbackFavicon)
             }
         } else {
             if (currentArtworkBitmap == null || currentArtworkBitmap?.isRecycled == true) {
                 currentArtworkBitmap = buildFallbackArtwork(info.fallbackFavicon)
             }
             if (metadataChanged) {
-                publishMetadataAndNotification(forceNotification = playingStateChanged)
+                publishMetadataAndNotification(forceNotification = true)
             } else {
                 updatePlaybackState()
                 val now = System.currentTimeMillis()
-                if (playingStateChanged || now - lastNotificationPostMs > 15_000L) {
+                if (playingStateChanged || now - lastNotificationPostMs > 12_000L) {
                     postMediaNotification(session)
                 }
             }
@@ -220,7 +205,6 @@ class HeliumMediaSessionManager(
                 if (currentIsPlaying) {
                     onCommand(MediaControlCommand.Pause)
                 } else {
-                    requestAudioFocus()
                     onCommand(MediaControlCommand.Play)
                 }
             }
@@ -241,11 +225,10 @@ class HeliumMediaSessionManager(
         currentTitle = ""
         currentArtist = ""
         currentAlbum = ""
-        currentArtworkUrl = ""
+        currentArtworkKey = ""
         currentArtworkBitmap = null
         currentDurationMs = -1L
         currentPositionMs = 0L
-        abandonAudioFocus()
         mediaSession?.let { session ->
             runCatching {
                 session.setPlaybackState(
@@ -268,10 +251,12 @@ class HeliumMediaSessionManager(
 
     private fun publishMetadataAndNotification(forceNotification: Boolean) {
         val session = ensureSession()
+        val displayTitle = currentTitle.ifBlank { "Helium Media" }
         val metaBuilder = MediaMetadata.Builder()
-            .putString(MediaMetadata.METADATA_KEY_TITLE, currentTitle.ifBlank { "Helium Media" })
+            .putString(MediaMetadata.METADATA_KEY_TITLE, displayTitle)
+            .putString(MediaMetadata.METADATA_KEY_DISPLAY_TITLE, displayTitle)
             .putString(MediaMetadata.METADATA_KEY_ARTIST, currentArtist)
-            .putString(MediaMetadata.METADATA_KEY_DISPLAY_TITLE, currentTitle.ifBlank { "Helium Media" })
+            .putString(MediaMetadata.METADATA_KEY_ALBUM_ARTIST, currentArtist)
             .putString(MediaMetadata.METADATA_KEY_DISPLAY_SUBTITLE, currentArtist)
         if (currentAlbum.isNotBlank()) {
             metaBuilder.putString(MediaMetadata.METADATA_KEY_ALBUM, currentAlbum)
@@ -284,6 +269,7 @@ class HeliumMediaSessionManager(
         if (art != null) {
             metaBuilder.putBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART, art)
             metaBuilder.putBitmap(MediaMetadata.METADATA_KEY_ART, art)
+            metaBuilder.putBitmap(MediaMetadata.METADATA_KEY_DISPLAY_ICON, art)
         }
         runCatching { session.setMetadata(metaBuilder.build()) }
         updatePlaybackState()
@@ -394,9 +380,6 @@ class HeliumMediaSessionManager(
             .addAction(nextAction)
             .addAction(closeAction)
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            builder.setColorized(false)
-        }
         currentArtworkBitmap?.takeIf { !it.isRecycled }?.let { art ->
             builder.setLargeIcon(art)
         }
@@ -407,27 +390,42 @@ class HeliumMediaSessionManager(
         }
     }
 
-    private fun fetchArtworkAsync(artUrl: String, fallbackFavicon: Bitmap?) {
+    private fun fetchArtworkAsync(
+        artKey: String,
+        candidates: List<String>,
+        pageUrl: String,
+        fallbackFavicon: Bitmap?
+    ) {
         artworkJob?.cancel()
         artworkJob = scope.launch {
-            val bitmap = withContext(Dispatchers.IO) { downloadOrDecodeArtwork(artUrl) }
-            if (currentArtworkUrl != artUrl || !sessionActive) return@launch
-            if (bitmap != null) {
-                artworkCache[artUrl] = bitmap
+            val resolvedPair = withContext(Dispatchers.IO) {
+                for (url in candidates) {
+                    val bmp = downloadOrDecodeArtwork(url, pageUrl)
+                    if (bmp != null) return@withContext url to bmp
+                }
+                null
+            }
+            if (currentArtworkKey != artKey || !sessionActive) return@launch
+            if (resolvedPair != null) {
+                val (winnerUrl, bitmap) = resolvedPair
+                artworkCache[winnerUrl] = bitmap
                 currentArtworkBitmap = bitmap
                 publishMetadataAndNotification(forceNotification = true)
-            } else if (fallbackFavicon != null && currentArtworkBitmap == null) {
-                currentArtworkBitmap = buildFallbackArtwork(fallbackFavicon)
-                publishMetadataAndNotification(forceNotification = true)
+            } else {
+                val fallback = buildFallbackArtwork(fallbackFavicon)
+                if (fallback != null) {
+                    currentArtworkBitmap = fallback
+                    publishMetadataAndNotification(forceNotification = true)
+                }
             }
         }
     }
 
-    private fun downloadOrDecodeArtwork(rawUrl: String): Bitmap? {
+    private fun downloadOrDecodeArtwork(rawUrl: String, refererUrl: String): Bitmap? {
         if (rawUrl.startsWith("data:image/", ignoreCase = true)) {
             return runCatching {
                 val base64Part = rawUrl.substringAfter("base64,", "")
-                if (base64Part.isEmpty() || base64Part.length > 3_500_000) return null
+                if (base64Part.isEmpty() || base64Part.length > 4_000_000) return null
                 val bytes = Base64.decode(base64Part, Base64.DEFAULT)
                 decodeDownsampledBitmap(bytes, MAX_ARTWORK_SIZE_PX)
             }.getOrNull()
@@ -447,7 +445,16 @@ class HeliumMediaSessionManager(
                     connectTimeout = 5000
                     readTimeout = 6000
                     instanceFollowRedirects = false
-                    setRequestProperty("Accept", "image/*")
+                    setRequestProperty("Accept", "image/webp,image/png,image/jpeg,image/*;q=0.8")
+                    setRequestProperty(
+                        "User-Agent",
+                        "Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
+                    )
+                    if (refererUrl.startsWith("http://", ignoreCase = true) ||
+                        refererUrl.startsWith("https://", ignoreCase = true)
+                    ) {
+                        setRequestProperty("Referer", refererUrl)
+                    }
                 }
                 conn = opened
                 val code = opened.responseCode
@@ -455,7 +462,7 @@ class HeliumMediaSessionManager(
                     val loc = opened.getHeaderField("Location")
                     opened.disconnect()
                     conn = null
-                    if (loc.isNullOrBlank() || redirects >= 3) return null
+                    if (loc.isNullOrBlank() || redirects >= 4) return null
                     currentUrl = URL(parsed, loc).toString()
                     redirects++
                     continue
@@ -463,7 +470,7 @@ class HeliumMediaSessionManager(
                 if (code !in 200..299) return null
                 break
             }
-            val activeConn = conn ?: return null
+            val activeConn = conn
             val bytes = activeConn.inputStream.use { input ->
                 val out = ByteArrayOutputStream()
                 val buf = ByteArray(8 * 1024)
@@ -564,44 +571,8 @@ class HeliumMediaSessionManager(
         return title
     }
 
-    @Suppress("DEPRECATION")
-    private fun requestAudioFocus() {
-        if (hasAudioFocus) return
-        val result = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val attrs = AudioAttributes.Builder()
-                .setUsage(AudioAttributes.USAGE_MEDIA)
-                .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
-                .build()
-            val req = audioFocusRequest ?: AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
-                .setAudioAttributes(attrs)
-                .setWillPauseWhenDucked(false)
-                .setOnAudioFocusChangeListener(audioFocusListener)
-                .build()
-                .also { audioFocusRequest = it }
-            audioManager.requestAudioFocus(req)
-        } else {
-            audioManager.requestAudioFocus(
-                audioFocusListener,
-                AudioManager.STREAM_MUSIC,
-                AudioManager.AUDIOFOCUS_GAIN
-            )
-        }
-        hasAudioFocus = result == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
-    }
-
-    @Suppress("DEPRECATION")
-    private fun abandonAudioFocus() {
-        if (!hasAudioFocus) return
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            audioFocusRequest?.let { runCatching { audioManager.abandonAudioFocusRequest(it) } }
-        } else {
-            runCatching { audioManager.abandonAudioFocus(audioFocusListener) }
-        }
-        hasAudioFocus = false
-    }
-
     companion object {
         private const val MAX_ARTWORK_SIZE_PX = 512
-        private const val MAX_ARTWORK_BYTES = 2_500_000
+        private const val MAX_ARTWORK_BYTES = 3_000_000
     }
 }
