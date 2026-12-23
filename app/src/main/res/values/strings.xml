@@ -53,4 +53,10 @@
     <string name="error_page_retry">Reload</string>
     <string name="ntp_search_hint">Search or type URL</string>
     <string name="menu_site_cookies">Cookies &amp; site data</string>
+    <string name="cd_insert_suggestion">Insert suggestion</string>
+    <string name="omnibox_paste_and_go">Paste &amp; go from clipboard</string>
+    <string name="omnibox_paste_subtitle">Tap to open link or search copied text</string>
+    <string name="omnibox_search_prefix">Search for “%1$s”</string>
+    <string name="omnibox_quick_bangs_label">Quick bangs</string>
+    <string name="clipboard_empty">Clipboard is empty</string>
 </resources>

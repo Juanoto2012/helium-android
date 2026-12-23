@@ -22,7 +22,7 @@
             android:layout_height="wrap_content"
             android:ellipsize="end"
             android:maxLines="1"
-            android:textColor="@color/helium_text_primary"
+            android:textColor="?attr/colorOnSurface"
             android:textSize="15sp"
             android:textStyle="normal" />
 
@@ -33,7 +33,7 @@
             android:layout_marginTop="2dp"
             android:ellipsize="end"
             android:maxLines="1"
-            android:textColor="@color/helium_text_secondary"
+            android:textColor="?attr/colorOnSurfaceVariant"
             android:textSize="12sp" />
     </LinearLayout>
 
@@ -53,6 +53,6 @@
         android:padding="13dp"
         android:src="@drawable/ic_close"
         android:visibility="gone"
-        app:tint="@color/helium_text_secondary" />
+        app:tint="?attr/colorOnSurfaceVariant" />
 
 </LinearLayout>

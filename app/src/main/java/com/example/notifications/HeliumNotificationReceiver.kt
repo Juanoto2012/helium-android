@@ -15,8 +15,10 @@ class HeliumNotificationReceiver : BroadcastReceiver() {
                     app.downloadManager.cancel(id)
                 }
             }
-            HeliumNotificationHelper.ACTION_MEDIA_TOGGLE -> {
-                HeliumNotificationHelper.mediaActionListener?.invoke(HeliumNotificationHelper.ACTION_MEDIA_TOGGLE)
+            HeliumNotificationHelper.ACTION_MEDIA_TOGGLE,
+            HeliumNotificationHelper.ACTION_MEDIA_PREV,
+            HeliumNotificationHelper.ACTION_MEDIA_NEXT -> {
+                HeliumNotificationHelper.mediaActionListener?.invoke(intent.action.orEmpty())
             }
             HeliumNotificationHelper.ACTION_MEDIA_STOP -> {
                 HeliumNotificationHelper.mediaActionListener?.invoke(HeliumNotificationHelper.ACTION_MEDIA_STOP)

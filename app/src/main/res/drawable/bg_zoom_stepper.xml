@@ -3,7 +3,7 @@
     android:insetTop="5dp"
     android:insetBottom="5dp">
     <shape android:shape="rectangle">
-        <solid android:color="@color/helium_omnibox_bg" />
+        <solid android:color="?attr/colorSurfaceContainerHigh" />
         <corners android:radius="24dp" />
     </shape>
 </inset>

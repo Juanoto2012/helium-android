@@ -109,6 +109,9 @@ class BrowserDatabase(context: Context) :
             )
             """.trimIndent()
         )
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_history_url ON history(url)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_history_visited_at ON history(visited_at DESC)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_downloads_created_at ON downloads(created_at DESC)")
 
         val sampleDark = ContentValues().apply {
             put("name", "Clean Link Referrer Stripper")
@@ -152,12 +155,11 @@ class BrowserDatabase(context: Context) :
             runCatching { db.execSQL("ALTER TABLE userscripts ADD COLUMN description TEXT NOT NULL DEFAULT ''") }
             runCatching { db.execSQL("ALTER TABLE userscripts ADD COLUMN run_at TEXT NOT NULL DEFAULT 'document-end'") }
             runCatching { db.execSQL("ALTER TABLE userscripts ADD COLUMN source_url TEXT NOT NULL DEFAULT ''") }
-        } else {
-            db.execSQL("DROP TABLE IF EXISTS history")
-            db.execSQL("DROP TABLE IF EXISTS bookmarks")
-            db.execSQL("DROP TABLE IF EXISTS downloads")
-            db.execSQL("DROP TABLE IF EXISTS userscripts")
-            onCreate(db)
+        }
+        if (oldVersion < 4) {
+            runCatching { db.execSQL("CREATE INDEX IF NOT EXISTS idx_history_url ON history(url)") }
+            runCatching { db.execSQL("CREATE INDEX IF NOT EXISTS idx_history_visited_at ON history(visited_at DESC)") }
+            runCatching { db.execSQL("CREATE INDEX IF NOT EXISTS idx_downloads_created_at ON downloads(created_at DESC)") }
         }
     }
 
@@ -165,18 +167,24 @@ class BrowserDatabase(context: Context) :
     fun addHistory(title: String, url: String) {
         if (url.isBlank() || url.startsWith("helium:") || url.startsWith("about:")) return
         val db = writableDatabase
-        var previousCount = 0
-        db.rawQuery("SELECT visit_count FROM history WHERE url = ? LIMIT 1", arrayOf(url)).use { c ->
-            if (c.moveToFirst()) previousCount = c.getInt(0)
+        db.beginTransaction()
+        try {
+            var previousCount = 0
+            db.rawQuery("SELECT visit_count FROM history WHERE url = ? LIMIT 1", arrayOf(url)).use { c ->
+                if (c.moveToFirst()) previousCount = c.getInt(0)
+            }
+            db.delete("history", "url = ?", arrayOf(url))
+            val cv = ContentValues().apply {
+                put("title", title.ifBlank { url })
+                put("url", url)
+                put("visited_at", System.currentTimeMillis())
+                put("visit_count", previousCount + 1)
+            }
+            db.insert("history", null, cv)
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
         }
-        db.delete("history", "url = ?", arrayOf(url))
-        val cv = ContentValues().apply {
-            put("title", title.ifBlank { url })
-            put("url", url)
-            put("visited_at", System.currentTimeMillis())
-            put("visit_count", previousCount + 1)
-        }
-        db.insert("history", null, cv)
     }
 
     fun getHistory(limit: Int = 200): List<HistoryEntry> {
@@ -492,6 +500,6 @@ class BrowserDatabase(context: Context) :
 
     companion object {
         private const val DB_NAME = "helium_browser.db"
-        private const val DB_VERSION = 3
+        private const val DB_VERSION = 4
     }
 }

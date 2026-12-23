@@ -9,6 +9,7 @@ import android.os.Environment
 import android.provider.DocumentsContract
 import android.provider.MediaStore
 import android.util.Base64
+import android.webkit.CookieManager
 import android.webkit.MimeTypeMap
 import android.webkit.URLUtil
 import androidx.core.content.FileProvider
@@ -104,6 +105,7 @@ class HeliumDownloadManager(
         activeJobs.remove(entry.id)?.cancel()
         database.updateDownloadProgress(entry.id, 0L, 0L, DownloadEntry.STATUS_DOWNLOADING)
         refresh()
+        HeliumNotificationHelper.showDownloadProgress(context, entry.id, entry.fileName, 0L, 0L)
         val job = scope.launch {
             if (entry.url.startsWith("data:", ignoreCase = true)) {
                 handleDataUrlDownload(entry.id, entry.url, entry.fileName, entry.mimeType)
@@ -123,8 +125,10 @@ class HeliumDownloadManager(
     }
 
     fun clearAll() {
+        val currentIds = database.getDownloads().map { it.id }
         activeJobs.values.forEach { it.cancel() }
         activeJobs.clear()
+        currentIds.forEach { HeliumNotificationHelper.cancelDownloadNotification(context, it) }
         database.clearDownloads()
         refresh()
     }
@@ -139,6 +143,7 @@ class HeliumDownloadManager(
     }
 
     private fun handleDataUrlDownload(id: Long, dataUrl: String, fileName: String, mimeType: String) {
+        var target: OutputTarget? = null
         try {
             val commaIdx = dataUrl.indexOf(',')
             if (commaIdx == -1) throw IllegalArgumentException("Invalid data URL")
@@ -149,7 +154,7 @@ class HeliumDownloadManager(
             } else {
                 Uri.decode(payload).toByteArray(Charsets.UTF_8)
             }
-            val target = openOutputTarget(fileName, mimeType)
+            target = openOutputTarget(fileName, mimeType)
             target.stream.use { it.write(bytes) }
             target.onComplete()
             database.updateDownloadProgress(id, bytes.size.toLong(), bytes.size.toLong(), DownloadEntry.STATUS_COMPLETED)
@@ -159,6 +164,7 @@ class HeliumDownloadManager(
                 HeliumNotificationHelper.showDownloadFinished(context, finished, buildOpenIntent(finished))
             }
         } catch (_: Exception) {
+            target?.onCancel()
             database.updateDownloadStatus(id, DownloadEntry.STATUS_FAILED, null)
             database.getDownloads().firstOrNull { it.id == id }?.let {
                 HeliumNotificationHelper.showDownloadFinished(context, it, null)
@@ -178,30 +184,58 @@ class HeliumDownloadManager(
         var conn: HttpURLConnection? = null
         var target: OutputTarget? = null
         try {
-            conn = (URL(url).openConnection() as HttpURLConnection).apply {
-                connectTimeout = 10_000
-                readTimeout = 20_000
-                instanceFollowRedirects = true
-                if (userAgent.isNotBlank()) setRequestProperty("User-Agent", userAgent)
-            }
-            if (conn.responseCode !in 200..299) {
-                database.updateDownloadStatus(id, DownloadEntry.STATUS_FAILED, null)
-                database.getDownloads().firstOrNull { it.id == id }?.let {
-                    HeliumNotificationHelper.showDownloadFinished(context, it, null)
+            var currentUrl = url
+            var redirects = 0
+            while (true) {
+                val parsed = URL(currentUrl)
+                val proto = parsed.protocol.lowercase()
+                if (proto != "https" && proto != "http") {
+                    throw IllegalArgumentException("Unsupported download scheme: $proto")
                 }
-                refresh()
-                return
+                val c = (parsed.openConnection() as HttpURLConnection).apply {
+                    connectTimeout = 12_000
+                    readTimeout = 25_000
+                    instanceFollowRedirects = false
+                    if (userAgent.isNotBlank()) setRequestProperty("User-Agent", userAgent)
+                    runCatching { CookieManager.getInstance().getCookie(currentUrl) }
+                        .getOrNull()
+                        ?.takeIf { it.isNotBlank() }
+                        ?.let { setRequestProperty("Cookie", it) }
+                }
+                conn = c
+                val code = c.responseCode
+                if (code in 300..399) {
+                    val location = c.getHeaderField("Location")
+                    c.disconnect()
+                    conn = null
+                    if (location.isNullOrBlank() || redirects >= 5) {
+                        throw IllegalStateException("Too many redirects")
+                    }
+                    currentUrl = URL(parsed, location).toString()
+                    redirects++
+                    continue
+                }
+                if (code !in 200..299) {
+                    database.updateDownloadStatus(id, DownloadEntry.STATUS_FAILED, null)
+                    database.getDownloads().firstOrNull { it.id == id }?.let {
+                        HeliumNotificationHelper.showDownloadFinished(context, it, null)
+                    }
+                    refresh()
+                    return
+                }
+                break
             }
 
-            val total = conn.contentLengthLong.coerceAtLeast(0L)
-            val finalMime = conn.contentType?.substringBefore(';')?.trim()?.takeIf { it.isNotBlank() } ?: mimeType
+            val activeConn = conn
+            val total = activeConn.contentLengthLong.coerceAtLeast(0L)
+            val finalMime = activeConn.contentType?.substringBefore(';')?.trim()?.takeIf { it.isNotBlank() } ?: mimeType
             target = openOutputTarget(fileName, finalMime)
             HeliumNotificationHelper.showDownloadProgress(context, id, fileName, 0L, total)
 
             var downloaded = 0L
             var lastEmit = 0L
             var lastNotif = 0L
-            conn.inputStream.use { input ->
+            activeConn.inputStream.use { input ->
                 target.stream.use { out ->
                     val buffer = ByteArray(16 * 1024)
                     while (true) {
@@ -295,7 +329,7 @@ class HeliumDownloadManager(
             }
             val itemUri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
             if (itemUri != null) {
-                val os = resolver.openOutputStream(itemUri, "w")
+                val os = runCatching { resolver.openOutputStream(itemUri, "w") }.getOrNull()
                 if (os != null) {
                     return OutputTarget(
                         uri = itemUri,
@@ -306,6 +340,8 @@ class HeliumDownloadManager(
                         },
                         onCancel = { runCatching { resolver.delete(itemUri, null, null) } }
                     )
+                } else {
+                    runCatching { resolver.delete(itemUri, null, null) }
                 }
             }
         }
@@ -347,7 +383,8 @@ class HeliumDownloadManager(
             return url.substringAfter("data:").substringBefore(';').substringBefore(',').ifBlank { "application/octet-stream" }
         }
         if (!hinted.isNullOrBlank() && hinted != "application/octet-stream") return hinted
-        val ext = MimeTypeMap.getFileExtensionFromUrl(url)
+        val cleanUrl = url.substringBefore('?').substringBefore('#')
+        val ext = MimeTypeMap.getFileExtensionFromUrl(cleanUrl)
         if (!ext.isNullOrBlank()) {
             MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext.lowercase())?.let { return it }
         }

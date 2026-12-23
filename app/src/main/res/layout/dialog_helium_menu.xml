@@ -32,7 +32,7 @@
                 android:padding="13dp"
                 android:scaleType="centerInside"
                 android:src="@drawable/ic_arrow_forward"
-                app:tint="@color/helium_text_primary" />
+                app:tint="?attr/colorOnSurface" />
 
             <ImageButton
                 android:id="@+id/menuQuickBookmark"
@@ -44,7 +44,7 @@
                 android:padding="13dp"
                 android:scaleType="centerInside"
                 android:src="@drawable/ic_star_outline"
-                app:tint="@color/helium_text_primary" />
+                app:tint="?attr/colorOnSurface" />
 
             <ImageButton
                 android:id="@+id/menuQuickDownload"
@@ -56,7 +56,7 @@
                 android:padding="13dp"
                 android:scaleType="centerInside"
                 android:src="@drawable/ic_download"
-                app:tint="@color/helium_text_primary" />
+                app:tint="?attr/colorOnSurface" />
 
             <ImageButton
                 android:id="@+id/menuQuickInfo"
@@ -68,7 +68,7 @@
                 android:padding="13dp"
                 android:scaleType="centerInside"
                 android:src="@drawable/ic_info"
-                app:tint="@color/helium_text_primary" />
+                app:tint="?attr/colorOnSurface" />
 
             <ImageButton
                 android:id="@+id/menuQuickReload"
@@ -80,7 +80,7 @@
                 android:padding="13dp"
                 android:scaleType="centerInside"
                 android:src="@drawable/ic_refresh"
-                app:tint="@color/helium_text_primary" />
+                app:tint="?attr/colorOnSurface" />
         </LinearLayout>
 
         <!-- Tabs Section -->
@@ -104,14 +104,14 @@
                     android:layout_height="20dp"
                     android:importantForAccessibility="no"
                     android:src="@drawable/ic_add_tab"
-                    app:tint="@color/helium_text_primary" />
+                    app:tint="?attr/colorOnSurface" />
 
                 <TextView
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:layout_marginStart="14dp"
                     android:text="@string/menu_new_tab"
-                    android:textColor="@color/helium_text_primary"
+                    android:textColor="?attr/colorOnSurface"
                     android:textSize="14sp" />
             </LinearLayout>
 
@@ -129,14 +129,14 @@
                     android:layout_height="20dp"
                     android:importantForAccessibility="no"
                     android:src="@drawable/ic_incognito"
-                    app:tint="@color/helium_text_primary" />
+                    app:tint="?attr/colorOnSurface" />
 
                 <TextView
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:layout_marginStart="14dp"
                     android:text="@string/menu_new_incognito_tab"
-                    android:textColor="@color/helium_text_primary"
+                    android:textColor="?attr/colorOnSurface"
                     android:textSize="14sp" />
             </LinearLayout>
         </LinearLayout>
@@ -146,7 +146,7 @@
             android:layout_height="1dp"
             android:layout_marginHorizontal="8dp"
             android:layout_marginVertical="4dp"
-            android:background="@color/helium_divider" />
+            android:background="?attr/colorOutlineVariant" />
 
         <!-- Library & Privacy Section -->
         <LinearLayout
@@ -168,14 +168,14 @@
                     android:layout_height="20dp"
                     android:importantForAccessibility="no"
                     android:src="@drawable/ic_history"
-                    app:tint="@color/helium_text_primary" />
+                    app:tint="?attr/colorOnSurface" />
 
                 <TextView
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:layout_marginStart="14dp"
                     android:text="@string/menu_history"
-                    android:textColor="@color/helium_text_primary"
+                    android:textColor="?attr/colorOnSurface"
                     android:textSize="14sp" />
             </LinearLayout>
 
@@ -193,14 +193,14 @@
                     android:layout_height="20dp"
                     android:importantForAccessibility="no"
                     android:src="@drawable/ic_download"
-                    app:tint="@color/helium_text_primary" />
+                    app:tint="?attr/colorOnSurface" />
 
                 <TextView
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:layout_marginStart="14dp"
                     android:text="@string/menu_downloads"
-                    android:textColor="@color/helium_text_primary"
+                    android:textColor="?attr/colorOnSurface"
                     android:textSize="14sp" />
             </LinearLayout>
 
@@ -218,14 +218,14 @@
                     android:layout_height="20dp"
                     android:importantForAccessibility="no"
                     android:src="@drawable/ic_bookmarks"
-                    app:tint="@color/helium_text_primary" />
+                    app:tint="?attr/colorOnSurface" />
 
                 <TextView
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:layout_marginStart="14dp"
                     android:text="@string/menu_bookmarks"
-                    android:textColor="@color/helium_text_primary"
+                    android:textColor="?attr/colorOnSurface"
                     android:textSize="14sp" />
             </LinearLayout>
 
@@ -243,14 +243,14 @@
                     android:layout_height="20dp"
                     android:importantForAccessibility="no"
                     android:src="@drawable/ic_tab_groups"
-                    app:tint="@color/helium_text_primary" />
+                    app:tint="?attr/colorOnSurface" />
 
                 <TextView
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:layout_marginStart="14dp"
                     android:text="@string/menu_tab_groups"
-                    android:textColor="@color/helium_text_primary"
+                    android:textColor="?attr/colorOnSurface"
                     android:textSize="14sp" />
             </LinearLayout>
 
@@ -268,14 +268,14 @@
                     android:layout_height="20dp"
                     android:importantForAccessibility="no"
                     android:src="@drawable/ic_extension"
-                    app:tint="@color/helium_text_primary" />
+                    app:tint="?attr/colorOnSurface" />
 
                 <TextView
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:layout_marginStart="14dp"
                     android:text="Userscripts"
-                    android:textColor="@color/helium_text_primary"
+                    android:textColor="?attr/colorOnSurface"
                     android:textSize="14sp" />
             </LinearLayout>
 
@@ -293,14 +293,14 @@
                     android:layout_height="20dp"
                     android:importantForAccessibility="no"
                     android:src="@drawable/ic_cookie"
-                    app:tint="@color/helium_text_primary" />
+                    app:tint="?attr/colorOnSurface" />
 
                 <TextView
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:layout_marginStart="14dp"
                     android:text="@string/menu_site_cookies"
-                    android:textColor="@color/helium_text_primary"
+                    android:textColor="?attr/colorOnSurface"
                     android:textSize="14sp" />
             </LinearLayout>
         </LinearLayout>
@@ -327,7 +327,7 @@
                     android:layout_height="wrap_content"
                     android:layout_weight="1"
                     android:text="@string/menu_zoom"
-                    android:textColor="@color/helium_text_primary"
+                    android:textColor="?attr/colorOnSurface"
                     android:textSize="14sp" />
 
                 <LinearLayout
@@ -345,7 +345,7 @@
                         android:contentDescription="Zoom out"
                         android:padding="14dp"
                         android:src="@drawable/ic_remove"
-                        app:tint="@color/helium_text_primary" />
+                        app:tint="?attr/colorOnSurface" />
 
                     <TextView
                         android:id="@+id/tvMenuZoomPercent"
@@ -353,7 +353,7 @@
                         android:layout_height="wrap_content"
                         android:gravity="center"
                         android:text="100%"
-                        android:textColor="@color/helium_text_primary"
+                        android:textColor="?attr/colorOnSurface"
                         android:textSize="12sp"
                         android:textStyle="bold" />
 
@@ -365,7 +365,7 @@
                         android:contentDescription="Zoom in"
                         android:padding="14dp"
                         android:src="@drawable/ic_add"
-                        app:tint="@color/helium_text_primary" />
+                        app:tint="?attr/colorOnSurface" />
                 </LinearLayout>
             </LinearLayout>
 
@@ -384,7 +384,7 @@
                     android:layout_height="20dp"
                     android:importantForAccessibility="no"
                     android:src="@drawable/ic_desktop"
-                    app:tint="@color/helium_text_primary" />
+                    app:tint="?attr/colorOnSurface" />
 
                 <TextView
                     android:layout_width="0dp"
@@ -392,7 +392,7 @@
                     android:layout_marginStart="14dp"
                     android:layout_weight="1"
                     android:text="@string/menu_desktop_site"
-                    android:textColor="@color/helium_text_primary"
+                    android:textColor="?attr/colorOnSurface"
                     android:textSize="14sp" />
 
                 <com.google.android.material.materialswitch.MaterialSwitch
@@ -417,14 +417,14 @@
                     android:layout_height="20dp"
                     android:importantForAccessibility="no"
                     android:src="@drawable/ic_search"
-                    app:tint="@color/helium_text_primary" />
+                    app:tint="?attr/colorOnSurface" />
 
                 <TextView
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:layout_marginStart="14dp"
                     android:text="@string/menu_find_in_page"
-                    android:textColor="@color/helium_text_primary"
+                    android:textColor="?attr/colorOnSurface"
                     android:textSize="14sp" />
             </LinearLayout>
 
@@ -442,14 +442,14 @@
                     android:layout_height="20dp"
                     android:importantForAccessibility="no"
                     android:src="@drawable/ic_share"
-                    app:tint="@color/helium_text_primary" />
+                    app:tint="?attr/colorOnSurface" />
 
                 <TextView
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:layout_marginStart="14dp"
                     android:text="@string/menu_share"
-                    android:textColor="@color/helium_text_primary"
+                    android:textColor="?attr/colorOnSurface"
                     android:textSize="14sp" />
             </LinearLayout>
 
@@ -467,14 +467,14 @@
                     android:layout_height="20dp"
                     android:importantForAccessibility="no"
                     android:src="@drawable/ic_print"
-                    app:tint="@color/helium_text_primary" />
+                    app:tint="?attr/colorOnSurface" />
 
                 <TextView
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:layout_marginStart="14dp"
                     android:text="@string/menu_print"
-                    android:textColor="@color/helium_text_primary"
+                    android:textColor="?attr/colorOnSurface"
                     android:textSize="14sp" />
             </LinearLayout>
         </LinearLayout>
@@ -500,14 +500,14 @@
                     android:layout_height="20dp"
                     android:importantForAccessibility="no"
                     android:src="@drawable/ic_delete_sweep"
-                    app:tint="@color/helium_http_warn" />
+                    app:tint="?attr/colorError" />
 
                 <TextView
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:layout_marginStart="14dp"
                     android:text="@string/menu_delete_browsing_data"
-                    android:textColor="@color/helium_http_warn"
+                    android:textColor="?attr/colorError"
                     android:textSize="14sp" />
             </LinearLayout>
 
@@ -525,14 +525,14 @@
                     android:layout_height="20dp"
                     android:importantForAccessibility="no"
                     android:src="@drawable/ic_settings"
-                    app:tint="@color/helium_text_primary" />
+                    app:tint="?attr/colorOnSurface" />
 
                 <TextView
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:layout_marginStart="14dp"
                     android:text="Settings"
-                    android:textColor="@color/helium_text_primary"
+                    android:textColor="?attr/colorOnSurface"
                     android:textSize="14sp" />
             </LinearLayout>
 
@@ -550,7 +550,7 @@
                     android:layout_height="20dp"
                     android:importantForAccessibility="no"
                     android:src="@drawable/ic_info"
-                    app:tint="@color/helium_text_primary" />
+                    app:tint="?attr/colorOnSurface" />
 
                 <TextView
                     android:layout_width="0dp"
@@ -558,15 +558,15 @@
                     android:layout_marginStart="14dp"
                     android:layout_weight="1"
                     android:text="@string/menu_about"
-                    android:textColor="@color/helium_text_primary"
+                    android:textColor="?attr/colorOnSurface"
                     android:textSize="14sp" />
 
                 <TextView
                     android:id="@+id/tvMenuAboutVersion"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:text="v1.0.2"
-                    android:textColor="@color/helium_text_secondary"
+                    android:text="v1.0.3"
+                    android:textColor="?attr/colorOnSurfaceVariant"
                     android:textSize="11sp" />
             </LinearLayout>
         </LinearLayout>

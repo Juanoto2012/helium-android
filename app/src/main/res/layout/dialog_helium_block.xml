@@ -3,7 +3,7 @@
     xmlns:app="http://schemas.android.com/apk/res-auto"
     android:layout_width="match_parent"
     android:layout_height="wrap_content"
-    android:background="@color/helium_menu_surface"
+    android:background="?attr/colorSurfaceContainerLow"
     android:orientation="vertical"
     android:padding="20dp">
 
@@ -31,7 +31,7 @@
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:text="Helium Block"
-                android:textColor="@color/helium_text_primary"
+                android:textColor="?attr/colorOnSurface"
                 android:textSize="18sp"
                 android:textStyle="bold" />
 
@@ -42,7 +42,7 @@
                 android:ellipsize="end"
                 android:maxLines="1"
                 android:text="example.com"
-                android:textColor="@color/helium_text_secondary"
+                android:textColor="?attr/colorOnSurfaceVariant"
                 android:textSize="12sp" />
         </LinearLayout>
 
@@ -71,7 +71,7 @@
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:text="0"
-                android:textColor="@color/helium_blue_light"
+                android:textColor="?attr/colorPrimary"
                 android:textSize="24sp"
                 android:textStyle="bold" />
 
@@ -79,7 +79,7 @@
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:text="Blocked on page"
-                android:textColor="@color/helium_text_secondary"
+                android:textColor="?attr/colorOnSurfaceVariant"
                 android:textSize="11sp" />
         </LinearLayout>
 
@@ -87,7 +87,7 @@
             android:layout_width="1dp"
             android:layout_height="match_parent"
             android:layout_marginHorizontal="12dp"
-            android:background="@color/helium_divider" />
+            android:background="?attr/colorOutlineVariant" />
 
         <LinearLayout
             android:layout_width="0dp"
@@ -100,7 +100,7 @@
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:text="0"
-                android:textColor="@color/helium_text_primary"
+                android:textColor="?attr/colorOnSurface"
                 android:textSize="24sp"
                 android:textStyle="bold" />
 
@@ -108,7 +108,7 @@
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:text="Total blocked"
-                android:textColor="@color/helium_text_secondary"
+                android:textColor="?attr/colorOnSurfaceVariant"
                 android:textSize="11sp" />
         </LinearLayout>
     </LinearLayout>
@@ -119,7 +119,7 @@
         android:layout_height="wrap_content"
         android:layout_marginTop="12dp"
         android:text="Active rules: 0"
-        android:textColor="@color/helium_text_secondary"
+        android:textColor="?attr/colorOnSurfaceVariant"
         android:textSize="12sp" />
 
     <TextView
@@ -127,7 +127,7 @@
         android:layout_height="wrap_content"
         android:layout_marginTop="12dp"
         android:text="Recent blocked requests"
-        android:textColor="@color/helium_text_primary"
+        android:textColor="?attr/colorOnSurface"
         android:textSize="13sp"
         android:textStyle="bold" />
 
@@ -144,7 +144,7 @@
             android:layout_height="wrap_content"
             android:fontFamily="monospace"
             android:text="No trackers intercepted on this page yet."
-            android:textColor="@color/helium_text_secondary"
+            android:textColor="?attr/colorOnSurfaceVariant"
             android:textSize="11sp" />
     </ScrollView>
 
@@ -172,9 +172,9 @@
             android:layout_width="0dp"
             android:layout_height="48dp"
             android:layout_weight="1"
-            android:backgroundTint="@color/helium_blue_light"
+            android:backgroundTint="?attr/colorPrimary"
             android:text="Done"
-            android:textColor="@color/helium_on_blue"
+            android:textColor="?attr/colorOnPrimary"
             app:cornerRadius="24dp" />
     </LinearLayout>
 

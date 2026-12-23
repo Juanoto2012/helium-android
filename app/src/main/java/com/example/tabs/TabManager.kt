@@ -1,6 +1,7 @@
 package com.example.tabs
 
 import android.graphics.Bitmap
+import android.os.Build
 import android.webkit.CookieManager
 import android.webkit.WebStorage
 import android.webkit.WebView
@@ -147,7 +148,10 @@ class TabManager {
             if (closing.isIncognito) {
                 runCatching { wv.clearCache(true) }
                 runCatching { wv.clearHistory() }
-                runCatching { wv.clearFormData() }
+                if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
+                    @Suppress("DEPRECATION")
+                    runCatching { wv.clearFormData() }
+                }
             }
             runCatching { wv.destroy() }
         }
@@ -174,7 +178,7 @@ class TabManager {
             return nextTab
         }
 
-        return getActiveTab()!!
+        return getActiveTab() ?: tabs.first().also { activeTabId = it.id }
     }
 
     fun wipeIncognitoSessionStorage() {

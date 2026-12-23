@@ -1,6 +1,7 @@
 package com.example.ui
 
 import android.content.Intent
+import android.os.Build
 import android.text.format.DateFormat
 import android.view.LayoutInflater
 import android.view.View
@@ -19,6 +20,7 @@ import com.example.adblock.FilterListCatalog
 import com.example.databinding.DialogListPanelBinding
 import com.example.databinding.DialogSettingsBinding
 import com.example.services.SearchEngine
+import com.google.android.material.color.MaterialColors
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import kotlinx.coroutines.launch
 import java.util.Date
@@ -46,7 +48,10 @@ object HeliumSettingsDialogs {
                 if (checked[0]) {
                     app.tabManager.activeWebView?.clearCache(true)
                     WebStorage.getInstance().deleteAllData()
-                    WebViewDatabase.getInstance(activity).clearFormData()
+                    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
+                        @Suppress("DEPRECATION")
+                        WebViewDatabase.getInstance(activity).clearFormData()
+                    }
                 }
                 if (checked[1]) {
                     com.example.data.SiteDataManager.clearAllCookiesAsync(activity) {
@@ -299,23 +304,33 @@ object HeliumSettingsDialogs {
             val p = (18 * activity.resources.displayMetrics.density).toInt()
             setPadding(p, p / 2, p, 0)
         }
+        val textPrimary = MaterialColors.getColor(
+            activity,
+            com.google.android.material.R.attr.colorOnSurface,
+            activity.getColor(R.color.helium_text_primary)
+        )
+        val textSecondary = MaterialColors.getColor(
+            activity,
+            com.google.android.material.R.attr.colorOnSurfaceVariant,
+            activity.getColor(R.color.helium_text_secondary)
+        )
         val etTrigger = EditText(activity).apply {
             hint = "Trigger (e.g. !g, !yt, !dev)"
             setText(initialTrigger)
-            setTextColor(activity.getColor(R.color.helium_text_primary))
-            setHintTextColor(activity.getColor(R.color.helium_text_secondary))
+            setTextColor(textPrimary)
+            setHintTextColor(textSecondary)
         }
         val etName = EditText(activity).apply {
             hint = "Name (e.g. Google)"
             setText(initialName)
-            setTextColor(activity.getColor(R.color.helium_text_primary))
-            setHintTextColor(activity.getColor(R.color.helium_text_secondary))
+            setTextColor(textPrimary)
+            setHintTextColor(textSecondary)
         }
         val etUrl = EditText(activity).apply {
             hint = "Search URL (use {q} or query appended at end)"
             setText(initialTemplate)
-            setTextColor(activity.getColor(R.color.helium_text_primary))
-            setHintTextColor(activity.getColor(R.color.helium_text_secondary))
+            setTextColor(textPrimary)
+            setHintTextColor(textSecondary)
         }
         container.addView(etTrigger)
         container.addView(etName)

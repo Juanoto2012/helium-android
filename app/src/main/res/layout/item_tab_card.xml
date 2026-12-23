@@ -5,10 +5,10 @@
     android:layout_width="match_parent"
     android:layout_height="wrap_content"
     android:layout_margin="6dp"
-    app:cardBackgroundColor="@color/helium_menu_surface"
+    app:cardBackgroundColor="?attr/colorSurfaceContainer"
     app:cardCornerRadius="20dp"
     app:cardElevation="0dp"
-    app:strokeColor="@color/helium_divider"
+    app:strokeColor="?attr/colorOutlineVariant"
     app:strokeWidth="1dp">
 
     <LinearLayout
@@ -43,7 +43,7 @@
                 android:ellipsize="end"
                 android:maxLines="1"
                 android:text="New Tab"
-                android:textColor="@color/helium_text_primary"
+                android:textColor="?attr/colorOnSurface"
                 android:textSize="12sp"
                 android:textStyle="bold" />
 
@@ -56,7 +56,7 @@
                 android:padding="15dp"
                 android:scaleType="centerInside"
                 android:src="@drawable/ic_close"
-                app:tint="@color/helium_text_secondary" />
+                app:tint="?attr/colorOnSurfaceVariant" />
         </LinearLayout>
 
         <!-- Page Preview Area -->
@@ -64,7 +64,7 @@
             android:id="@+id/tabPreviewFrame"
             android:layout_width="match_parent"
             android:layout_height="164dp"
-            android:background="@color/helium_bg">
+            android:background="?attr/colorSurfaceContainerLowest">
 
             <ImageView
                 android:id="@+id/ivTabThumbnail"
@@ -97,7 +97,7 @@
                     android:ellipsize="end"
                     android:maxLines="1"
                     android:text="Helium"
-                    android:textColor="@color/helium_text_secondary"
+                    android:textColor="?attr/colorOnSurfaceVariant"
                     android:textSize="11sp" />
             </LinearLayout>
 
@@ -112,7 +112,7 @@
                 android:paddingHorizontal="6dp"
                 android:paddingVertical="2dp"
                 android:text="Group"
-                android:textColor="@color/helium_text_secondary"
+                android:textColor="?attr/colorOnSurfaceVariant"
                 android:textSize="10sp"
                 android:visibility="gone" />
         </FrameLayout>

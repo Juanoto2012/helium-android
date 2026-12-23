@@ -41,6 +41,7 @@ import com.example.services.HeliumUpdateJobService
 import com.example.services.SearchEngine
 import com.example.userscripts.UserscriptManager
 import com.example.widget.HeliumSearchWidgetProvider
+import com.google.android.material.color.MaterialColors
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -232,6 +233,14 @@ class HeliumPageActivity : AppCompatActivity() {
                     app.prefs.applyThemeMode()
                 }
                 .show()
+        }
+
+        s.switchPageDynamicColors.isChecked = app.prefs.dynamicColorsEnabled
+        s.switchPageDynamicColors.setOnCheckedChangeListener { _, checked ->
+            if (app.prefs.dynamicColorsEnabled != checked) {
+                app.prefs.dynamicColorsEnabled = checked
+                recreate()
+            }
         }
 
         s.switchPageJavaScript.setOnCheckedChangeListener { _, checked ->
@@ -628,12 +637,17 @@ class HeliumPageActivity : AppCompatActivity() {
 
                 val labels = cookies.map { c ->
                     val shortVal = when {
-                        c.value.isBlank() -> "(protected / HttpOnly)"
+                        c.value.isBlank() -> "(protected / encrypted)"
                         c.value.length > 40 -> c.value.take(40) + "…"
                         else -> c.value
                     }
-                    val meta = if (c.path != "/") " • ${c.path}" else ""
-                    "${c.name}$meta\n= $shortVal"
+                    val flags = buildList {
+                        if (c.isSecure) add("Secure")
+                        if (c.isHttpOnly) add("HttpOnly")
+                        if (c.path != "/") add(c.path)
+                    }.joinToString(" • ")
+                    val suffix = if (flags.isNotEmpty()) " [$flags]" else ""
+                    "${c.name}$suffix\n= $shortVal"
                 }.toTypedArray()
 
                 MaterialAlertDialogBuilder(this@HeliumPageActivity)
@@ -641,10 +655,14 @@ class HeliumPageActivity : AppCompatActivity() {
                     .setItems(labels) { _, which ->
                         val picked = cookies[which]
                         val displayHost = picked.hostKey.ifBlank { host }
+                        val flagSummary = buildList {
+                            add(if (picked.isSecure) "Secure (HTTPS)" else "Standard")
+                            if (picked.isHttpOnly) add("HttpOnly")
+                        }.joinToString(" • ")
                         MaterialAlertDialogBuilder(this@HeliumPageActivity)
                             .setTitle(picked.name)
                             .setMessage(
-                                "Domain: $displayHost\nPath: ${picked.path}\n\nValue:\n${
+                                "Domain: $displayHost\nPath: ${picked.path}\nFlags: $flagSummary\n\nValue:\n${
                                     picked.value.ifBlank { "(encrypted or HttpOnly cookie)" }
                                 }"
                             )
@@ -734,8 +752,8 @@ class HeliumPageActivity : AppCompatActivity() {
                             }
                             val input = EditText(this).apply {
                                 hint = "e.g. youtube.com or google.com"
-                                setTextColor(getColor(R.color.helium_text_primary))
-                                setHintTextColor(getColor(R.color.helium_text_secondary))
+                                setTextColor(MaterialColors.getColor(this@HeliumPageActivity, com.google.android.material.R.attr.colorOnSurface, getColor(R.color.helium_text_primary)))
+                                setHintTextColor(MaterialColors.getColor(this@HeliumPageActivity, com.google.android.material.R.attr.colorOnSurfaceVariant, getColor(R.color.helium_text_secondary)))
                             }
                             container.addView(input)
                             MaterialAlertDialogBuilder(this)
@@ -918,8 +936,8 @@ class HeliumPageActivity : AppCompatActivity() {
         }
         val etUrl = EditText(this).apply {
             hint = "https://greasyfork.org/scripts/.../script.user.js"
-            setTextColor(getColor(R.color.helium_text_primary))
-            setHintTextColor(getColor(R.color.helium_text_secondary))
+            setTextColor(MaterialColors.getColor(this@HeliumPageActivity, com.google.android.material.R.attr.colorOnSurface, getColor(R.color.helium_text_primary)))
+            setHintTextColor(MaterialColors.getColor(this@HeliumPageActivity, com.google.android.material.R.attr.colorOnSurfaceVariant, getColor(R.color.helium_text_secondary)))
         }
         container.addView(etUrl)
         MaterialAlertDialogBuilder(this)
@@ -967,22 +985,24 @@ class HeliumPageActivity : AppCompatActivity() {
             val p = (20 * resources.displayMetrics.density).toInt()
             setPadding(p, p / 2, p, 0)
         }
+        val tp = MaterialColors.getColor(this, com.google.android.material.R.attr.colorOnSurface, getColor(R.color.helium_text_primary))
+        val ts = MaterialColors.getColor(this, com.google.android.material.R.attr.colorOnSurfaceVariant, getColor(R.color.helium_text_secondary))
         val etName = EditText(this).apply {
             hint = "Script name (optional if ==UserScript== header present)"
-            setTextColor(getColor(R.color.helium_text_primary))
-            setHintTextColor(getColor(R.color.helium_text_secondary))
+            setTextColor(tp)
+            setHintTextColor(ts)
         }
         val etPattern = EditText(this).apply {
             hint = "Match pattern (* or domain)"
             setText("*")
-            setTextColor(getColor(R.color.helium_text_primary))
-            setHintTextColor(getColor(R.color.helium_text_secondary))
+            setTextColor(tp)
+            setHintTextColor(ts)
         }
         val etCode = EditText(this).apply {
             hint = "JavaScript code (supports // ==UserScript== & GM_*)"
             minLines = 4
-            setTextColor(getColor(R.color.helium_text_primary))
-            setHintTextColor(getColor(R.color.helium_text_secondary))
+            setTextColor(tp)
+            setHintTextColor(ts)
         }
         container.addView(etName)
         container.addView(etPattern)
@@ -1112,23 +1132,25 @@ class HeliumPageActivity : AppCompatActivity() {
             val p = (20 * resources.displayMetrics.density).toInt()
             setPadding(p, p / 2, p, 0)
         }
+        val tp = MaterialColors.getColor(this, com.google.android.material.R.attr.colorOnSurface, getColor(R.color.helium_text_primary))
+        val ts = MaterialColors.getColor(this, com.google.android.material.R.attr.colorOnSurfaceVariant, getColor(R.color.helium_text_secondary))
         val etT = EditText(this).apply {
             hint = "!g, !yt, !dev"
             setText(trigger)
-            setTextColor(getColor(R.color.helium_text_primary))
-            setHintTextColor(getColor(R.color.helium_text_secondary))
+            setTextColor(tp)
+            setHintTextColor(ts)
         }
         val etN = EditText(this).apply {
             hint = "Name"
             setText(name)
-            setTextColor(getColor(R.color.helium_text_primary))
-            setHintTextColor(getColor(R.color.helium_text_secondary))
+            setTextColor(tp)
+            setHintTextColor(ts)
         }
         val etU = EditText(this).apply {
             hint = "Template URL (e.g. https://site.com/?q=)"
             setText(url)
-            setTextColor(getColor(R.color.helium_text_primary))
-            setHintTextColor(getColor(R.color.helium_text_secondary))
+            setTextColor(tp)
+            setHintTextColor(ts)
         }
         container.addView(etT); container.addView(etN); container.addView(etU)
         MaterialAlertDialogBuilder(this)

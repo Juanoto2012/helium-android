@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.SharedPreferences
 import android.net.Uri
 import android.webkit.WebResourceResponse
+import com.example.BuildConfig
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.BufferedReader
@@ -66,8 +67,11 @@ class HeliumBlockEngine(private val context: Context) {
 
     init {
         val savedDisabled = prefs.getStringSet(KEY_DISABLED_SITES, emptySet()) ?: emptySet()
-        disabledSites.addAll(savedDisabled)
+        savedDisabled.forEach { disabledSites.add(normalizeHost(it)) }
     }
+
+    private fun normalizeHost(host: String): String =
+        host.trim().lowercase(Locale.ROOT).trimStart('.').removePrefix("www.")
 
     suspend fun ensureInitialized() = withContext(Dispatchers.IO) {
         if (isLoaded.compareAndSet(false, true)) {
@@ -141,7 +145,9 @@ class HeliumBlockEngine(private val context: Context) {
             var line: String?
             while (reader.readLine().also { line = it } != null) {
                 val raw = line!!.trim()
-                if (raw.isEmpty() || raw.startsWith("#") || raw.startsWith("!") || raw.startsWith("[")) {
+                if (raw.isEmpty() || raw.length > MAX_RULE_LINE_LENGTH ||
+                    raw.startsWith("#") || raw.startsWith("!") || raw.startsWith("[")
+                ) {
                     continue
                 }
 
@@ -339,10 +345,13 @@ class HeliumBlockEngine(private val context: Context) {
                 )
             }
 
-            // 4. URL path/substring filters (uBlock core)
+            // 4. URL path/substring filters (uBlock core) — match path-only rules against URL before '?'
+            // to prevent false positives on benign query parameters.
             if (!isMainFrame) {
+                val urlNoQuery = lowerUrl.substringBefore('?')
                 for (sub in urlSubstrings) {
-                    if (lowerUrl.contains(sub)) {
+                    val target = if (sub.contains('?')) lowerUrl else urlNoQuery
+                    if (target.contains(sub)) {
                         recordBlock()
                         return BlockDecision(
                             blocked = true,
@@ -585,7 +594,9 @@ class HeliumBlockEngine(private val context: Context) {
                   JSON.parse = function() {
                     var result = origParse.apply(this, arguments);
                     try {
-                      if (result && typeof result === 'object' &&
+                      var src = arguments[0];
+                      if (typeof src === 'string' && src.length > 80 &&
+                          result && typeof result === 'object' &&
                           (Array.isArray(result.adPlacements) ||
                            Array.isArray(result.playerAds) ||
                            Array.isArray(result.adSlots) ||
@@ -717,10 +728,13 @@ class HeliumBlockEngine(private val context: Context) {
                 }
 
                 // 6. Clean fallback: click skip/close buttons only — NEVER fast-forward (playbackRate=16)
-                // and NEVER skip the user's real video.
+                // and pause checks when tab is hidden or outside watch/shorts pages to save battery.
                 if (!window.__heliumYtSkipTimer) {
                   window.__heliumYtSkipTimer = setInterval(function() {
                     try {
+                      if (document.hidden) return;
+                      var path = location.pathname || '';
+                      if (path.indexOf('/watch') !== 0 && path.indexOf('/shorts') !== 0) return;
                       var skipBtns = document.querySelectorAll(
                         '.ytp-ad-skip-button, .ytp-skip-ad-button, .ytp-ad-skip-button-modern, ' +
                         '.ytp-ad-skip-button-slot button, .ytp-ad-overlay-close-button, ' +
@@ -730,7 +744,7 @@ class HeliumBlockEngine(private val context: Context) {
                         try { skipBtns[i].click(); } catch(e) {}
                       }
                     } catch(e) {}
-                  }, 400);
+                  }, 500);
                 }
               } catch(e) {}
             })();
@@ -804,7 +818,12 @@ class HeliumBlockEngine(private val context: Context) {
 
     fun buildCosmeticCssScript(pageHost: String?): String? {
         if (!globalEnabled || !cosmeticFilteringEnabled) return null
-        if (pageHost != null && isSiteDisabled(pageHost)) return null
+        if (pageHost != null) {
+            val normHost = normalizeHost(pageHost)
+            if (isSiteDisabled(normHost) || matchesDomainHierarchy(normHost, ESSENTIAL_AUTH_DOMAINS)) {
+                return null
+            }
+        }
         val selectors = cosmeticSelectors.take(180)
         if (selectors.isEmpty()) return null
         val css = selectors.joinToString(",") + "{display:none!important;visibility:hidden!important;}"
@@ -823,12 +842,12 @@ class HeliumBlockEngine(private val context: Context) {
     }
 
     fun isSiteDisabled(host: String): Boolean {
-        val clean = host.lowercase(Locale.ROOT).removePrefix("www.")
+        val clean = normalizeHost(host)
         return disabledSites.contains(clean) || disabledSites.contains(host.lowercase(Locale.ROOT))
     }
 
     fun setSiteShieldEnabled(host: String, enabled: Boolean) {
-        val clean = host.lowercase(Locale.ROOT).removePrefix("www.")
+        val clean = normalizeHost(host)
         if (enabled) {
             disabledSites.remove(clean)
             disabledSites.remove(host.lowercase(Locale.ROOT))
@@ -891,22 +910,46 @@ class HeliumBlockEngine(private val context: Context) {
 
     private fun downloadAndSaveList(source: FilterListSource): Result<Int> {
         return runCatching {
-            val conn = (URL(source.url).openConnection() as HttpURLConnection).apply {
-                connectTimeout = 12_000
-                readTimeout = 20_000
-                instanceFollowRedirects = true
-                setRequestProperty("Accept-Encoding", "gzip")
-                setRequestProperty("User-Agent", "Helium-Android/1.0.2")
-            }
+            var currentUrl = source.url
+            var redirects = 0
+            var conn: HttpURLConnection? = null
             try {
-                val code = conn.responseCode
-                if (code !in 200..299) {
-                    throw IllegalStateException("HTTP $code")
+                while (true) {
+                    val parsed = URL(currentUrl)
+                    val protocol = parsed.protocol.lowercase(Locale.ROOT)
+                    if (protocol != "https" && protocol != "http") {
+                        throw IllegalArgumentException("Unsupported scheme: $protocol")
+                    }
+                    conn = (parsed.openConnection() as HttpURLConnection).apply {
+                        connectTimeout = 12_000
+                        readTimeout = 20_000
+                        instanceFollowRedirects = false
+                        setRequestProperty("Accept-Encoding", "gzip")
+                        setRequestProperty("User-Agent", "Helium-Android/${BuildConfig.VERSION_NAME}")
+                    }
+                    val code = conn.responseCode
+                    if (code in 300..399) {
+                        val location = conn.getHeaderField("Location")
+                        conn.disconnect()
+                        conn = null
+                        if (location.isNullOrBlank() || redirects >= 5) {
+                            throw IllegalStateException("Too many redirects (HTTP $code)")
+                        }
+                        currentUrl = URL(parsed, location).toString()
+                        redirects++
+                        continue
+                    }
+                    if (code !in 200..299) {
+                        throw IllegalStateException("HTTP $code")
+                    }
+                    break
                 }
-                val rawStream = if ("gzip".equals(conn.contentEncoding, ignoreCase = true)) {
-                    GZIPInputStream(conn.inputStream)
+
+                val activeConn = conn
+                val rawStream = if ("gzip".equals(activeConn.contentEncoding, ignoreCase = true)) {
+                    GZIPInputStream(activeConn.inputStream)
                 } else {
-                    conn.inputStream
+                    activeConn.inputStream
                 }
 
                 val targetFile = File(filtersDir, source.fileName)
@@ -931,7 +974,10 @@ class HeliumBlockEngine(private val context: Context) {
                     linesCount = parseStream(stream, source.format, d, e, s, c)
                 }
                 if (targetFile.exists()) targetFile.delete()
-                tempFile.renameTo(targetFile)
+                if (!tempFile.renameTo(targetFile)) {
+                    tempFile.copyTo(targetFile, overwrite = true)
+                    tempFile.delete()
+                }
 
                 prefs.edit()
                     .putInt("list_count_${source.id}", linesCount)
@@ -939,7 +985,7 @@ class HeliumBlockEngine(private val context: Context) {
                     .apply()
                 linesCount
             } finally {
-                conn.disconnect()
+                conn?.disconnect()
             }
         }
     }
@@ -952,6 +998,7 @@ class HeliumBlockEngine(private val context: Context) {
         private const val KEY_LIFETIME_BLOCKED = "lifetime_blocked"
         private const val MAX_COSMETIC_SELECTORS = 300
         private const val MAX_SUBSTRINGS = 600
+        private const val MAX_RULE_LINE_LENGTH = 512
         private val WHITESPACE_REGEX = Regex("\\s+")
 
         private val IGNORED_HOSTS = setOf(

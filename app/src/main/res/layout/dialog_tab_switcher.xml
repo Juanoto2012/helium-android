@@ -4,14 +4,14 @@
     android:id="@+id/tabSwitcherRoot"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:background="@color/helium_bg"
+    android:background="?attr/colorSurfaceContainerLowest"
     android:orientation="vertical">
 
     <!-- Chrome Android Tab Switcher Top Bar -->
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="56dp"
-        android:background="@color/helium_surface"
+        android:background="?attr/colorSurfaceContainerLow"
         android:gravity="center_vertical"
         android:orientation="horizontal"
         android:paddingStart="6dp"
@@ -33,14 +33,14 @@
                 android:layout_height="20dp"
                 android:importantForAccessibility="no"
                 android:src="@drawable/ic_add"
-                app:tint="@color/helium_text_primary" />
+                app:tint="?attr/colorOnSurface" />
 
             <TextView
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:layout_marginStart="6dp"
                 android:text="New tab"
-                android:textColor="@color/helium_text_primary"
+                android:textColor="?attr/colorOnSurface"
                 android:textSize="14sp"
                 android:textStyle="bold" />
         </LinearLayout>
@@ -58,7 +58,7 @@
             android:contentDescription="@string/menu_new_incognito_tab"
             android:padding="12dp"
             android:src="@drawable/ic_incognito"
-            app:tint="@color/helium_text_primary" />
+            app:tint="?attr/colorOnSurface" />
 
         <FrameLayout
             android:id="@+id/btnSwitcherCountDone"
@@ -77,7 +77,7 @@
                 android:background="@drawable/bg_tab_count_box"
                 android:gravity="center"
                 android:text="1"
-                android:textColor="@color/helium_text_primary"
+                android:textColor="?attr/colorOnSurface"
                 android:textSize="11sp"
                 android:textStyle="bold" />
         </FrameLayout>
@@ -90,13 +90,13 @@
             android:contentDescription="@string/cd_more_options"
             android:padding="12dp"
             android:src="@drawable/ic_more_vert"
-            app:tint="@color/helium_text_primary" />
+            app:tint="?attr/colorOnSurface" />
     </LinearLayout>
 
     <View
         android:layout_width="match_parent"
         android:layout_height="1dp"
-        android:background="@color/helium_divider" />
+        android:background="?attr/colorOutlineVariant" />
 
     <!-- 2-Column Chrome Android Tab Grid -->
     <androidx.recyclerview.widget.RecyclerView

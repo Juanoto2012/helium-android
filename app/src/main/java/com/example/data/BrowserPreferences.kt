@@ -55,6 +55,10 @@ class BrowserPreferences(context: Context) {
         get() = prefs.getString(KEY_LAST_NOTIFIED_UPDATE_TAG, null)
         set(value) = prefs.edit().putString(KEY_LAST_NOTIFIED_UPDATE_TAG, value).apply()
 
+    var dynamicColorsEnabled: Boolean
+        get() = prefs.getBoolean(KEY_DYNAMIC_COLORS, true)
+        set(value) = prefs.edit().putBoolean(KEY_DYNAMIC_COLORS, value).apply()
+
     var siteNotificationsEnabled: Boolean
         get() = prefs.getBoolean(KEY_SITE_NOTIFICATIONS, true)
         set(value) = prefs.edit().putBoolean(KEY_SITE_NOTIFICATIONS, value).apply()
@@ -66,6 +70,7 @@ class BrowserPreferences(context: Context) {
     companion object {
         private const val KEY_SETUP_COMPLETED = "setup_completed"
         private const val KEY_THEME_MODE = "theme_mode"
+        private const val KEY_DYNAMIC_COLORS = "dynamic_colors_enabled"
         private const val KEY_ZOOM_PERCENT = "zoom_percent"
         private const val KEY_JS_ENABLED = "javascript_enabled"
         private const val KEY_HTTPS_UPGRADE = "https_upgrade"

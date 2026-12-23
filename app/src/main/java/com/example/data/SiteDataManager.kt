@@ -13,7 +13,9 @@ data class CookieItem(
     val name: String,
     val value: String,
     val hostKey: String = "",
-    val path: String = "/"
+    val path: String = "/",
+    val isSecure: Boolean = false,
+    val isHttpOnly: Boolean = false
 )
 
 data class SiteCookieInfo(
@@ -31,7 +33,9 @@ object SiteDataManager {
         val normalizedHost: String,
         val name: String,
         val value: String,
-        val path: String
+        val path: String,
+        val isSecure: Boolean = false,
+        val isHttpOnly: Boolean = false
     )
 
     fun getCookiesForHost(rawHost: String, context: Context? = null): List<CookieItem> {
@@ -56,16 +60,24 @@ object SiteDataManager {
             }
             for (c in matching) {
                 val safePath = c.path.ifBlank { "/" }
-                val key = "${c.name}\u0000$safePath"
-                val existing = map[key]
+                val key = "${c.name}\u0000$safePath\u0000${c.hostKey.ifBlank { c.normalizedHost }}"
+                val plainKey = "${c.name}\u0000$safePath"
+                val existing = map[key] ?: map[plainKey]
                 // Try fetching live value at the cookie's exact host+path if DB value is empty (encrypted)
                 var value = existing?.value?.takeIf { it.isNotEmpty() } ?: c.value
                 if (value.isEmpty()) {
-                    val probeUrl = "https://${c.normalizedHost}$safePath"
-                    parseCookieHeader(cm.getCookie(probeUrl), c.hostKey, safePath) { live ->
-                        if (live.name == c.name && live.value.isNotEmpty()) {
-                            value = live.value
+                    val probeUrls = if (c.isSecure) {
+                        listOf("https://${c.normalizedHost}$safePath")
+                    } else {
+                        listOf("https://${c.normalizedHost}$safePath", "http://${c.normalizedHost}$safePath")
+                    }
+                    for (probeUrl in probeUrls) {
+                        parseCookieHeader(cm.getCookie(probeUrl), c.hostKey, safePath) { live ->
+                            if (live.name == c.name && live.value.isNotEmpty()) {
+                                value = live.value
+                            }
                         }
+                        if (value.isNotEmpty()) break
                     }
                 }
                 if (existing == null) {
@@ -73,10 +85,18 @@ object SiteDataManager {
                         name = c.name,
                         value = value,
                         hostKey = c.hostKey,
-                        path = safePath
+                        path = safePath,
+                        isSecure = c.isSecure,
+                        isHttpOnly = c.isHttpOnly
                     )
-                } else if (existing.value.isEmpty() && value.isNotEmpty()) {
-                    map[key] = existing.copy(value = value, hostKey = c.hostKey)
+                } else {
+                    map.remove(plainKey)
+                    map[key] = existing.copy(
+                        value = existing.value.ifEmpty { value },
+                        hostKey = c.hostKey.ifBlank { existing.hostKey },
+                        isSecure = existing.isSecure || c.isSecure,
+                        isHttpOnly = existing.isHttpOnly || c.isHttpOnly
+                    )
                 }
             }
         }
@@ -117,7 +137,9 @@ object SiteDataManager {
                     name = raw.name,
                     value = raw.value,
                     hostKey = raw.hostKey,
-                    path = raw.path.ifBlank { "/" }
+                    path = raw.path.ifBlank { "/" },
+                    isSecure = raw.isSecure,
+                    isHttpOnly = raw.isHttpOnly
                 )
             )
         }
@@ -325,9 +347,11 @@ object SiteDataManager {
         val results = mutableListOf<RawDbCookie>()
         val tempRoot = File(context.cacheDir, "helium_cookie_scan")
 
+        val chromeNowMicros = (System.currentTimeMillis() + CHROME_EPOCH_OFFSET_MS) * 1000L
+
         for ((index, dbFile) in dbFiles.withIndex()) {
             val scanDir = File(tempRoot, "db_$index")
-            runCatching {
+            try {
                 if (scanDir.exists()) scanDir.deleteRecursively()
                 scanDir.mkdirs()
                 val copyDb = File(scanDir, "Cookies")
@@ -343,15 +367,38 @@ object SiteDataManager {
                     SQLiteDatabase.OPEN_READONLY or SQLiteDatabase.NO_LOCALIZED_COLLATORS
                 )
                 db.use { sqlite ->
-                    sqlite.rawQuery(
-                        "SELECT host_key, name, value, path FROM cookies",
-                        null
-                    ).use { cursor ->
+                    val columns = LinkedHashSet<String>()
+                    runCatching {
+                        sqlite.rawQuery("PRAGMA table_info(cookies)", null).use { info ->
+                            val nameIdx = info.getColumnIndex("name")
+                            while (info.moveToNext() && nameIdx >= 0) {
+                                columns.add(info.getString(nameIdx).lowercase(Locale.ROOT))
+                            }
+                        }
+                    }
+                    val hasExtended = columns.contains("is_secure") &&
+                        columns.contains("is_httponly") &&
+                        columns.contains("expires_utc")
+
+                    val query = if (hasExtended) {
+                        "SELECT host_key, name, value, path, is_secure, is_httponly, expires_utc FROM cookies"
+                    } else {
+                        "SELECT host_key, name, value, path FROM cookies"
+                    }
+
+                    sqlite.rawQuery(query, null).use { cursor ->
                         while (cursor.moveToNext()) {
                             val hostKey = cursor.getString(0)?.trim().orEmpty()
                             val name = cursor.getString(1)?.trim().orEmpty()
                             val value = cursor.getString(2)?.trim().orEmpty()
                             val path = cursor.getString(3)?.trim().orEmpty().ifBlank { "/" }
+                            val isSecure = hasExtended && cursor.getInt(4) == 1
+                            val isHttpOnly = hasExtended && cursor.getInt(5) == 1
+                            val expiresUtc = if (hasExtended) cursor.getLong(6) else 0L
+
+                            // Skip already-expired persistent cookies awaiting Chromium GC
+                            if (expiresUtc > 0L && expiresUtc < chromeNowMicros) continue
+
                             val norm = normalizeHost(hostKey.trimStart('.')) ?: continue
                             if (name.isEmpty()) continue
                             results.add(
@@ -360,14 +407,19 @@ object SiteDataManager {
                                     normalizedHost = norm,
                                     name = name,
                                     value = value,
-                                    path = path
+                                    path = path,
+                                    isSecure = isSecure,
+                                    isHttpOnly = isHttpOnly
                                 )
                             )
                         }
                     }
                 }
+            } catch (_: Exception) {
+                // Skip unreadable/locked DB snapshots gracefully
+            } finally {
+                runCatching { scanDir.deleteRecursively() }
             }
-            runCatching { scanDir.deleteRecursively() }
         }
         runCatching { tempRoot.deleteRecursively() }
         return results
@@ -416,6 +468,19 @@ object SiteDataManager {
     private fun extractRegistrableDomain(host: String): String? {
         val parts = host.split('.')
         if (parts.size < 2) return null
-        return "${parts[parts.size - 2]}.${parts[parts.size - 1]}"
+        val tail2 = "${parts[parts.size - 2]}.${parts[parts.size - 1]}"
+        if (parts.size >= 3 && tail2 in COMMON_SECOND_LEVEL_TLDS) {
+            return "${parts[parts.size - 3]}.$tail2"
+        }
+        return tail2
     }
+
+    private const val CHROME_EPOCH_OFFSET_MS = 11_644_473_600_000L
+
+    private val COMMON_SECOND_LEVEL_TLDS = setOf(
+        "co.uk", "org.uk", "gov.uk", "ac.uk",
+        "com.au", "net.au", "org.au",
+        "com.br", "com.mx", "com.ar", "com.co", "com.es", "com.pe", "com.tr",
+        "co.jp", "co.kr", "co.in", "co.nz", "co.za"
+    )
 }

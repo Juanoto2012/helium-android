@@ -4,7 +4,7 @@
     android:id="@+id/newTabHomeRoot"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:background="@color/helium_bg"
+    android:background="?attr/colorSurfaceContainerLowest"
     android:fillViewport="true">
 
     <LinearLayout
@@ -30,7 +30,7 @@
             android:layout_marginTop="14dp"
             android:letterSpacing="0.02"
             android:text="Helium"
-            android:textColor="@color/helium_text_primary"
+            android:textColor="?attr/colorOnSurface"
             android:textSize="26sp"
             android:textStyle="bold" />
 
@@ -41,7 +41,7 @@
             android:layout_marginTop="6dp"
             android:gravity="center"
             android:text="Private • Fast • Ad-free"
-            android:textColor="@color/helium_text_secondary"
+            android:textColor="?attr/colorOnSurfaceVariant"
             android:textSize="13sp" />
 
         <!-- Chrome Android / Helium Centered Search Pill -->
@@ -53,10 +53,10 @@
             android:clickable="true"
             android:focusable="true"
             android:foreground="?attr/selectableItemBackground"
-            app:cardBackgroundColor="@color/helium_omnibox_bg"
+            app:cardBackgroundColor="?attr/colorSurfaceContainerHigh"
             app:cardCornerRadius="26dp"
             app:cardElevation="0dp"
-            app:strokeColor="@color/helium_border_subtle"
+            app:strokeColor="?attr/colorOutlineVariant"
             app:strokeWidth="1dp">
 
             <LinearLayout
@@ -73,7 +73,7 @@
                     android:layout_height="20dp"
                     android:importantForAccessibility="no"
                     android:src="@drawable/ic_search"
-                    app:tint="@color/helium_text_secondary" />
+                    app:tint="?attr/colorOnSurfaceVariant" />
 
                 <TextView
                     android:id="@+id/tvNtpSearchHint"
@@ -84,7 +84,7 @@
                     android:ellipsize="end"
                     android:maxLines="1"
                     android:text="@string/ntp_search_hint"
-                    android:textColor="@color/helium_text_secondary"
+                    android:textColor="?attr/colorOnSurfaceVariant"
                     android:textSize="15sp" />
 
                 <ImageButton
@@ -96,7 +96,7 @@
                     android:padding="13dp"
                     android:scaleType="centerInside"
                     android:src="@drawable/ic_mic"
-                    app:tint="@color/helium_text_secondary" />
+                    app:tint="?attr/colorOnSurfaceVariant" />
             </LinearLayout>
         </com.google.android.material.card.MaterialCardView>
 

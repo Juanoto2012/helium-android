@@ -1,9 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <shape xmlns:android="http://schemas.android.com/apk/res/android"
     android:shape="rectangle">
-    <solid android:color="@color/helium_omnibox_bg" />
+    <solid android:color="?attr/colorSurfaceContainerHigh" />
     <stroke
         android:width="0.75dp"
-        android:color="@color/helium_divider" />
+        android:color="?attr/colorOutlineVariant" />
     <corners android:radius="18dp" />
 </shape>

@@ -26,6 +26,8 @@ object HeliumNotificationHelper {
 
     const val ACTION_CANCEL_DOWNLOAD = "com.example.action.CANCEL_DOWNLOAD"
     const val ACTION_MEDIA_TOGGLE = "com.example.action.MEDIA_TOGGLE"
+    const val ACTION_MEDIA_PREV = "com.example.action.MEDIA_PREV"
+    const val ACTION_MEDIA_NEXT = "com.example.action.MEDIA_NEXT"
     const val ACTION_MEDIA_STOP = "com.example.action.MEDIA_STOP"
     const val EXTRA_DOWNLOAD_ID = "extra_download_id"
 
