@@ -9,34 +9,71 @@
     <LinearLayout
         android:id="@+id/widget_search_bar"
         android:layout_width="match_parent"
-        android:layout_height="52dp"
+        android:layout_height="56dp"
         android:layout_gravity="center_vertical"
         android:background="@drawable/bg_widget_search_pill"
         android:contentDescription="@string/cd_widget_search"
         android:gravity="center_vertical"
         android:orientation="horizontal"
-        android:paddingStart="12dp"
-        android:paddingEnd="4dp">
+        android:paddingStart="10dp"
+        android:paddingEnd="6dp">
 
-        <ImageView
-            android:id="@+id/widget_logo"
-            android:layout_width="28dp"
-            android:layout_height="28dp"
-            android:contentDescription="@string/cd_helium_logo"
-            android:src="@drawable/helium_logo" />
+        <FrameLayout
+            android:id="@+id/widget_logo_container"
+            android:layout_width="36dp"
+            android:layout_height="36dp"
+            android:background="@drawable/bg_widget_logo_badge">
 
-        <TextView
-            android:id="@+id/widget_search_hint"
+            <ImageView
+                android:id="@+id/widget_logo"
+                android:layout_width="24dp"
+                android:layout_height="24dp"
+                android:layout_gravity="center"
+                android:contentDescription="@string/cd_helium_logo"
+                android:src="@drawable/helium_logo" />
+        </FrameLayout>
+
+        <LinearLayout
+            android:id="@+id/widget_text_container"
             android:layout_width="0dp"
             android:layout_height="wrap_content"
             android:layout_marginStart="12dp"
-            android:layout_marginEnd="4dp"
+            android:layout_marginEnd="6dp"
             android:layout_weight="1"
-            android:ellipsize="end"
-            android:maxLines="1"
-            android:text="@string/widget_search_hint"
-            android:textColor="@color/helium_widget_text"
-            android:textSize="15sp" />
+            android:gravity="center_vertical"
+            android:orientation="vertical">
+
+            <TextView
+                android:id="@+id/widget_search_hint"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:ellipsize="end"
+                android:fontFamily="sans-serif-medium"
+                android:maxLines="1"
+                android:text="@string/widget_search_hint"
+                android:textColor="@color/helium_widget_text"
+                android:textSize="14sp" />
+
+            <TextView
+                android:id="@+id/widget_search_subtitle"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="1dp"
+                android:ellipsize="end"
+                android:maxLines="1"
+                android:text="@string/widget_search_subtitle"
+                android:textColor="@color/helium_widget_subtext"
+                android:textSize="11sp" />
+        </LinearLayout>
+
+        <ImageView
+            android:id="@+id/widget_actions_divider"
+            android:layout_width="1dp"
+            android:layout_height="22dp"
+            android:layout_marginEnd="2dp"
+            android:background="@color/helium_widget_divider"
+            android:contentDescription="@null"
+            android:importantForAccessibility="no" />
 
         <ImageButton
             android:id="@+id/widget_voice_button"
@@ -53,12 +90,12 @@
             android:id="@+id/widget_incognito_button"
             android:layout_width="48dp"
             android:layout_height="48dp"
-            android:background="@drawable/bg_widget_action_ripple"
+            android:background="@drawable/bg_widget_incognito_chip"
             android:contentDescription="@string/cd_widget_incognito"
-            android:padding="12dp"
+            android:padding="13dp"
             android:scaleType="fitCenter"
             android:src="@drawable/ic_incognito"
-            android:tint="@color/helium_widget_icon" />
+            android:tint="@color/helium_widget_chip_icon" />
 
     </LinearLayout>
 

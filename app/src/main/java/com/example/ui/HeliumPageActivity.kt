@@ -178,9 +178,21 @@ class HeliumPageActivity : AppCompatActivity() {
         s.switchPageGlobalBlock.isChecked = app.blockEngine.globalEnabled
         s.switchPageLanBlock.isChecked = app.blockEngine.lanProtectionEnabled
         s.switchPageCosmetic.isChecked = app.blockEngine.cosmeticFilteringEnabled
+        s.switchPageFingerprint.isChecked = app.prefs.fingerprintProtectionEnabled
+        s.switchPageAutoUpdateFilters.isChecked = app.prefs.autoUpdateFiltersEnabled
         s.switchPageStripParams.isChecked = app.services.stripTrackingEnabled
         s.switchPageBangs.isChecked = app.services.bangsEnabled
         s.switchPageJavaScript.isChecked = app.prefs.javascriptEnabled
+
+        fun refreshFpSeedLabel() {
+            val tag = Integer.toHexString(app.fingerprintShield.sessionSeed).take(6).uppercase()
+            s.tvPageFingerprintSeed.text = if (app.prefs.fingerprintProtectionEnabled) {
+                "Active seed #$tag • Tap to generate a new identity"
+            } else {
+                "Fingerprint randomization is paused"
+            }
+        }
+        refreshFpSeedLabel()
 
         s.rowSettingsSearchEngine.setOnClickListener {
             val engines = SearchEngine.entries
@@ -212,6 +224,18 @@ class HeliumPageActivity : AppCompatActivity() {
         }
         s.switchPageCosmetic.setOnCheckedChangeListener { _, checked ->
             app.blockEngine.cosmeticFilteringEnabled = checked
+        }
+        s.switchPageFingerprint.setOnCheckedChangeListener { _, checked ->
+            app.prefs.fingerprintProtectionEnabled = checked
+            refreshFpSeedLabel()
+        }
+        s.rowSettingsRotateFingerprint.setOnClickListener {
+            app.fingerprintShield.rotateSeed()
+            refreshFpSeedLabel()
+            Toast.makeText(this, "Fingerprint seed rotated", Toast.LENGTH_SHORT).show()
+        }
+        s.switchPageAutoUpdateFilters.setOnCheckedChangeListener { _, checked ->
+            app.prefs.autoUpdateFiltersEnabled = checked
         }
         s.switchPageStripParams.setOnCheckedChangeListener { _, checked ->
             app.services.stripTrackingEnabled = checked
@@ -321,9 +345,11 @@ class HeliumPageActivity : AppCompatActivity() {
                 onDownloadApk = { apkUrl ->
                     app.downloadManager.enqueue(
                         url = apkUrl,
-                        mimeType = "application/vnd.android.package-archive"
+                        mimeType = com.example.downloads.HeliumDownloadManager.APK_MIME_TYPE,
+                        suggestedFileName = "helium-update.apk",
+                        autoInstallIfApk = true
                     )
-                    Toast.makeText(this, "Downloading update to ${app.prefs.downloadFolderLabel}…", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(this, "Downloading update… installer will open automatically", Toast.LENGTH_SHORT).show()
                     openPage(PAGE_DOWNLOADS)
                 },
                 onStatusChanged = { statusText ->
@@ -409,21 +435,13 @@ class HeliumPageActivity : AppCompatActivity() {
             onItemClick = { entry ->
                 when (entry.status) {
                     DownloadEntry.STATUS_COMPLETED -> {
-                        val openIntent = app.downloadManager.buildOpenIntent(entry)
-                        if (openIntent != null) {
-                            runCatching { startActivity(openIntent) }
-                                .onFailure {
-                                    Toast.makeText(this, "No app available to open this file", Toast.LENGTH_SHORT).show()
-                                }
-                        } else {
-                            runCatching { startActivity(Intent(DownloadManager.ACTION_VIEW_DOWNLOADS)) }
-                        }
+                        app.downloadManager.openEntry(this, entry)
                     }
                     DownloadEntry.STATUS_DOWNLOADING -> {
                         Toast.makeText(this, "Download in progress…", Toast.LENGTH_SHORT).show()
                     }
                     else -> {
-                        app.downloadManager.retry(entry)
+                        app.downloadManager.retry(entry, autoInstallIfApk = entry.fileName.endsWith(".apk", ignoreCase = true))
                         Toast.makeText(this, "Retrying ${entry.fileName}…", Toast.LENGTH_SHORT).show()
                     }
                 }
@@ -434,23 +452,32 @@ class HeliumPageActivity : AppCompatActivity() {
                         app.downloadManager.cancel(entry.id)
                     }
                     DownloadEntry.STATUS_FAILED, DownloadEntry.STATUS_CANCELLED -> {
-                        app.downloadManager.retry(entry)
+                        app.downloadManager.retry(entry, autoInstallIfApk = entry.fileName.endsWith(".apk", ignoreCase = true))
                     }
                     else -> {
-                        val openIntent = app.downloadManager.buildOpenIntent(entry)
-                        if (openIntent != null) {
-                            runCatching { startActivity(openIntent) }
-                                .onFailure {
-                                    Toast.makeText(this, "No app available to open this file", Toast.LENGTH_SHORT).show()
-                                }
-                        } else {
-                            runCatching { startActivity(Intent(DownloadManager.ACTION_VIEW_DOWNLOADS)) }
-                        }
+                        app.downloadManager.openEntry(this, entry)
                     }
                 }
             },
             onDeleteClick = { entry ->
-                app.downloadManager.delete(entry.id)
+                MaterialAlertDialogBuilder(this)
+                    .setTitle("Delete download?")
+                    .setMessage("Remove '${entry.fileName}' from the list and delete the file from your folder?")
+                    .setPositiveButton("Delete") { _, _ ->
+                        app.downloadManager.delete(entry.id, deleteFile = true) { fileDeleted ->
+                            runOnUiThread {
+                                if (isFinishing || isDestroyed) return@runOnUiThread
+                                val msg = if (fileDeleted) {
+                                    "Deleted ${entry.fileName} from device"
+                                } else {
+                                    "Removed ${entry.fileName} from downloads"
+                                }
+                                Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                    }
+                    .setNegativeButton("Cancel", null)
+                    .show()
             }
         )
 
@@ -473,7 +500,8 @@ class HeliumPageActivity : AppCompatActivity() {
                 "Choose folder (${app.prefs.downloadFolderLabel})",
                 "Reset folder to Downloads (Default)",
                 "Open system Downloads",
-                "Clear download list"
+                "Clear list & delete all files",
+                "Clear download list only"
             )
             MaterialAlertDialogBuilder(this)
                 .setTitle("Downloads")
@@ -496,7 +524,22 @@ class HeliumPageActivity : AppCompatActivity() {
                                 .onFailure { Toast.makeText(this, "Downloads app unavailable", Toast.LENGTH_SHORT).show() }
                         }
                         3 -> {
-                            app.downloadManager.clearAll()
+                            MaterialAlertDialogBuilder(this)
+                                .setTitle("Delete all downloads?")
+                                .setMessage("This deletes all downloaded files from your folder and clears the list.")
+                                .setPositiveButton("Delete all") { _, _ ->
+                                    app.downloadManager.clearAll(deleteFiles = true) { count ->
+                                        runOnUiThread {
+                                            if (isFinishing || isDestroyed) return@runOnUiThread
+                                            Toast.makeText(this, "Deleted $count files from device", Toast.LENGTH_SHORT).show()
+                                        }
+                                    }
+                                }
+                                .setNegativeButton("Cancel", null)
+                                .show()
+                        }
+                        4 -> {
+                            app.downloadManager.clearAll(deleteFiles = false)
                         }
                     }
                 }
@@ -626,9 +669,14 @@ class HeliumPageActivity : AppCompatActivity() {
                         .setTitle(host)
                         .setMessage("No active cookies found for $host.\nYou can still clear local storage and cache data for this site.")
                         .setPositiveButton("Clear site storage") { _, _ ->
-                            SiteDataManager.clearSiteCookiesAndStorage(host, this@HeliumPageActivity)
-                            refreshSiteList()
-                            Toast.makeText(this@HeliumPageActivity, "Cleared site storage for $host", Toast.LENGTH_SHORT).show()
+                            lifecycleScope.launch {
+                                withContext(Dispatchers.IO) {
+                                    SiteDataManager.clearSiteCookiesAndStorageVerified(host, this@HeliumPageActivity)
+                                }
+                                if (isFinishing || isDestroyed) return@launch
+                                refreshSiteList()
+                                Toast.makeText(this@HeliumPageActivity, "Cleared site storage for $host", Toast.LENGTH_SHORT).show()
+                            }
                         }
                         .setNegativeButton("Close", null)
                         .show()
@@ -667,9 +715,22 @@ class HeliumPageActivity : AppCompatActivity() {
                                 }"
                             )
                             .setPositiveButton("Delete cookie") { _, _ ->
-                                SiteDataManager.deleteSingleCookie(host, picked.name, picked.hostKey, picked.path)
-                                refreshSiteList()
-                                Toast.makeText(this@HeliumPageActivity, "Deleted '${picked.name}'", Toast.LENGTH_SHORT).show()
+                                lifecycleScope.launch {
+                                    withContext(Dispatchers.IO) {
+                                        SiteDataManager.deleteSingleCookie(
+                                            rawHost = host,
+                                            cookieName = picked.name,
+                                            rawHostKey = picked.hostKey,
+                                            path = picked.path,
+                                            isSecure = picked.isSecure,
+                                            isHttpOnly = picked.isHttpOnly
+                                        )
+                                        try { Thread.sleep(60L) } catch (_: InterruptedException) {}
+                                    }
+                                    if (isFinishing || isDestroyed) return@launch
+                                    refreshSiteList()
+                                    Toast.makeText(this@HeliumPageActivity, "Deleted '${picked.name}'", Toast.LENGTH_SHORT).show()
+                                }
                             }
                             .setNegativeButton("Back") { _, _ ->
                                 showSiteCookieInspector(host)
@@ -677,9 +738,20 @@ class HeliumPageActivity : AppCompatActivity() {
                             .show()
                     }
                     .setPositiveButton("Delete all for site") { _, _ ->
-                        val cleared = SiteDataManager.clearSiteCookiesAndStorage(host, this@HeliumPageActivity)
-                        refreshSiteList()
-                        Toast.makeText(this@HeliumPageActivity, "Cleared $cleared cookies for $host", Toast.LENGTH_SHORT).show()
+                        lifecycleScope.launch {
+                            binding.tvPageSummary.text = "Clearing cookies for $host…"
+                            val (cleared, remaining) = withContext(Dispatchers.IO) {
+                                SiteDataManager.clearSiteCookiesAndStorageVerified(host, this@HeliumPageActivity)
+                            }
+                            if (isFinishing || isDestroyed) return@launch
+                            refreshSiteList()
+                            val msg = if (remaining == 0) {
+                                "Deleted all $cleared cookies for $host"
+                            } else {
+                                "Cleared $cleared cookies ($remaining protected/active)"
+                            }
+                            Toast.makeText(this@HeliumPageActivity, msg, Toast.LENGTH_SHORT).show()
+                        }
                     }
                     .setNegativeButton("Close", null)
                     .show()
@@ -694,9 +766,20 @@ class HeliumPageActivity : AppCompatActivity() {
                     .setTitle("Clear ${row.id}?")
                     .setMessage("Remove all cookies and site storage for ${row.id}?")
                     .setPositiveButton("Delete") { _, _ ->
-                        val cleared = SiteDataManager.clearSiteCookiesAndStorage(row.id, this)
-                        refreshSiteList()
-                        Toast.makeText(this, "Cleared $cleared cookies for ${row.id}", Toast.LENGTH_SHORT).show()
+                        lifecycleScope.launch {
+                            binding.tvPageSummary.text = "Clearing cookies for ${row.id}…"
+                            val (cleared, remaining) = withContext(Dispatchers.IO) {
+                                SiteDataManager.clearSiteCookiesAndStorageVerified(row.id, this@HeliumPageActivity)
+                            }
+                            if (isFinishing || isDestroyed) return@launch
+                            refreshSiteList()
+                            val msg = if (remaining == 0) {
+                                "Deleted all $cleared cookies for ${row.id}"
+                            } else {
+                                "Cleared $cleared cookies ($remaining protected/active)"
+                            }
+                            Toast.makeText(this@HeliumPageActivity, msg, Toast.LENGTH_SHORT).show()
+                        }
                     }
                     .setNegativeButton("Cancel", null)
                     .show()
@@ -762,9 +845,19 @@ class HeliumPageActivity : AppCompatActivity() {
                                 .setPositiveButton("Clear") { _, _ ->
                                     val host = input.text.toString().trim()
                                     if (host.isNotEmpty()) {
-                                        val cleared = SiteDataManager.clearSiteCookiesAndStorage(host, this)
-                                        refreshSiteList()
-                                        Toast.makeText(this, "Cleared $cleared cookies for $host", Toast.LENGTH_SHORT).show()
+                                        lifecycleScope.launch {
+                                            val (cleared, remaining) = withContext(Dispatchers.IO) {
+                                                SiteDataManager.clearSiteCookiesAndStorageVerified(host, this@HeliumPageActivity)
+                                            }
+                                            if (isFinishing || isDestroyed) return@launch
+                                            refreshSiteList()
+                                            val msg = if (remaining == 0) {
+                                                "Deleted all $cleared cookies for $host"
+                                            } else {
+                                                "Cleared $cleared cookies ($remaining protected/active)"
+                                            }
+                                            Toast.makeText(this@HeliumPageActivity, msg, Toast.LENGTH_SHORT).show()
+                                        }
                                     }
                                 }
                                 .setNegativeButton("Cancel", null)

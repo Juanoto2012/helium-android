@@ -123,6 +123,9 @@ class MainActivity : AppCompatActivity() {
     private var fileUploadCallback: ValueCallback<Array<Uri>>? = null
     private val youtubeScriptHandlers = mutableMapOf<String, ScriptHandler>()
     private val polyfillScriptHandlers = mutableMapOf<String, ScriptHandler>()
+    private val privacyScriptHandlers = mutableMapOf<String, ScriptHandler>()
+    private val tabPrivacySignature = mutableMapOf<String, String>()
+    private val incognitoTabSeeds = mutableMapOf<String, Int>()
 
     private var isMediaPlaying = false
     private var mediaPlayingTabId: String? = null
@@ -143,6 +146,7 @@ class MainActivity : AppCompatActivity() {
     private val runtimePermissionQueue = ArrayDeque<Pair<List<String>, (Boolean) -> Unit>>()
     private var activeRuntimePermissionRequest: Pair<List<String>, (Boolean) -> Unit>? = null
     private var askedNotificationPermissionOnce = false
+    private var lastSslToastMs = 0L
 
     private fun isAlive(): Boolean = !isFinishing && !isDestroyed
 
@@ -807,6 +811,18 @@ class MainActivity : AppCompatActivity() {
                     updateBlockBadge(tab)
                     app.tabManager.activeWebView?.let { wv ->
                         syncYoutubeDocumentStartScript(tab.id, wv)
+                        syncPrivacyDocumentStartScript(tab, wv)
+                        if (!tab.isHomePage) wv.reload()
+                    }
+                },
+                onRotateFingerprint = {
+                    val newSeed = app.fingerprintShield.rotateSeed()
+                    incognitoTabSeeds.clear()
+                    if (tab.isIncognito) incognitoTabSeeds[tab.id] = newSeed
+                    for ((t, wv) in app.tabManager.getAllWebViews()) {
+                        syncPrivacyDocumentStartScript(t, wv)
+                    }
+                    app.tabManager.activeWebView?.let { wv ->
                         if (!tab.isHomePage) wv.reload()
                     }
                 },
@@ -1067,6 +1083,11 @@ class MainActivity : AppCompatActivity() {
         polyfillScriptHandlers.remove(tabId)?.let { handler ->
             runCatching { handler.remove() }
         }
+        privacyScriptHandlers.remove(tabId)?.let { handler ->
+            runCatching { handler.remove() }
+        }
+        tabPrivacySignature.remove(tabId)
+        incognitoTabSeeds.remove(tabId)
         if (mediaPlayingTabId == tabId) {
             isMediaPlaying = false
             mediaPlayingTabId = null
@@ -1209,6 +1230,7 @@ class MainActivity : AppCompatActivity() {
         attachPolyfillBridges(webView, tab)
         syncYoutubeDocumentStartScript(tab.id, webView)
         syncPolyfillDocumentStartScript(tab.id, webView)
+        syncPrivacyDocumentStartScript(tab, webView)
 
         webView.setFindListener { activeMatchOrdinal, numberOfMatches, _ ->
             val current = if (numberOfMatches == 0) 0 else activeMatchOrdinal + 1
@@ -1480,7 +1502,14 @@ class MainActivity : AppCompatActivity() {
             ): WebResourceResponse? {
                 val reqUrl = request?.url?.toString() ?: return null
                 val pageUrl = tab.url
-                val decision = app.blockEngine.shouldBlock(reqUrl, pageUrl, request.isForMainFrame)
+                val referer = request.requestHeaders?.get("Referer")
+                    ?: request.requestHeaders?.get("referer")
+                val decision = app.blockEngine.shouldBlock(
+                    requestUrl = reqUrl,
+                    pageUrl = pageUrl,
+                    isMainFrame = request.isForMainFrame,
+                    refererUrl = referer
+                )
                 if (decision.blocked) {
                     tab.recordBlocked("[${decision.reason}] ${decision.matchedRule}")
                     runOnUiThread {
@@ -1488,7 +1517,7 @@ class MainActivity : AppCompatActivity() {
                             updateBlockBadge(tab)
                         }
                     }
-                    return app.blockEngine.emptyBlockedResponse(reqUrl)
+                    return app.blockEngine.emptyBlockedResponse(reqUrl, pageUrl)
                 }
                 return super.shouldInterceptRequest(view, request)
             }
@@ -1556,13 +1585,42 @@ class MainActivity : AppCompatActivity() {
             }
 
             override fun onReceivedSslError(view: WebView?, handler: SslErrorHandler?, error: SslError?) {
+                // Always cancel invalid TLS handshakes (strict security, never proceed)
                 handler?.cancel()
+                val errorUrl = error?.url?.trim().orEmpty()
+                val pageUrl = view?.url?.trim().orEmpty().ifBlank { tab.url }
+                val errorHost = LanGuard.extractHost(errorUrl)?.removePrefix("www.")
+                val pageHost = LanGuard.extractHost(pageUrl)?.removePrefix("www.")
+                val isMainFrameSslError = !errorHost.isNullOrBlank() &&
+                    (errorUrl == pageUrl || errorHost == pageHost)
+                if (!isMainFrameSslError) return
+
+                val reason = when (error?.primaryError) {
+                    SslError.SSL_IDMISMATCH -> "Certificate host mismatch"
+                    SslError.SSL_UNTRUSTED -> "Untrusted certificate authority"
+                    SslError.SSL_EXPIRED -> "Certificate expired"
+                    SslError.SSL_NOTYETVALID -> "Certificate not yet valid"
+                    SslError.SSL_DATE_INVALID -> "Certificate date invalid"
+                    else -> "Invalid SSL certificate"
+                }
+                val displayHost = app.services.formatCleanDomain(errorUrl).ifBlank { errorHost }
+                val message = "$displayHost • $reason"
+                errorTabMessages[tab.id] = message
+                val now = System.currentTimeMillis()
+                val shouldToast = now - lastSslToastMs > 5000L
+                if (shouldToast) lastSslToastMs = now
                 runOnUiThread {
-                    Toast.makeText(
-                        this@MainActivity,
-                        "Blocked insecure SSL connection",
-                        Toast.LENGTH_SHORT
-                    ).show()
+                    if (isAlive() && app.tabManager.activeTabId == tab.id && !tab.isHomePage) {
+                        binding.tvErrorMessage.text = message
+                        binding.webErrorState.visibility = View.VISIBLE
+                        if (shouldToast) {
+                            Toast.makeText(
+                                this@MainActivity,
+                                "Blocked insecure SSL connection",
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        }
+                    }
                 }
             }
 
@@ -1636,6 +1694,29 @@ class MainActivity : AppCompatActivity() {
     private fun injectPagePrivacyScripts(view: WebView?, url: String?) {
         if (view == null || url.isNullOrBlank()) return
         val host = LanGuard.extractHost(url)
+        val hasDocStart = WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)
+        if (!hasDocStart) {
+            val tab = app.tabManager.findTabByWebView(view)
+            if (app.prefs.fingerprintProtectionEnabled && (host == null || !app.blockEngine.isSiteDisabled(host))) {
+                val seed = tab?.takeIf { it.isIncognito }?.let { t ->
+                    incognitoTabSeeds.getOrPut(t.id) {
+                        kotlin.math.abs(java.util.UUID.randomUUID().hashCode()).coerceAtLeast(1)
+                    }
+                }
+                view.evaluateJavascript(
+                    app.fingerprintShield.buildScript(
+                        seedOverride = seed,
+                        isDesktopMode = tab?.isDesktopMode == true,
+                        disabledHosts = app.blockEngine.getDisabledSitesSnapshot(),
+                        bypassHosts = app.blockEngine.getEssentialAuthHosts()
+                    ),
+                    null
+                )
+            }
+            if (app.blockEngine.globalEnabled && (host == null || !app.blockEngine.isSiteDisabled(host))) {
+                view.evaluateJavascript(app.blockEngine.buildAdTrackerStubScript(), null)
+            }
+        }
         view.evaluateJavascript(WebPolyfills.NOTIFICATION_POLYFILL_SCRIPT, null)
         view.evaluateJavascript(WebPolyfills.MEDIA_TRACKER_SCRIPT, null)
         app.blockEngine.buildCosmeticCssScript(host)?.let { cssJs ->
@@ -1846,6 +1927,35 @@ class MainActivity : AppCompatActivity() {
                 dispatchMediaUpdate(title, artist, "", emptyList(), playing, -1L, 0L, 1f)
             }
         }, WebPolyfills.MEDIA_JS_INTERFACE)
+
+        webView.addJavascriptInterface(object {
+            @JavascriptInterface
+            fun shouldBlockUrl(rawUrl: String?, rawPageUrl: String?): Boolean {
+                val url = rawUrl?.trim() ?: return false
+                if (url.length > 2048) return false
+                if (!url.startsWith("http://", ignoreCase = true) &&
+                    !url.startsWith("https://", ignoreCase = true)
+                ) {
+                    return false
+                }
+                val pageUrl = rawPageUrl?.take(2048)?.takeIf { it.isNotBlank() } ?: tab.url
+                val decision = app.blockEngine.shouldBlock(
+                    requestUrl = url,
+                    pageUrl = pageUrl,
+                    isMainFrame = false,
+                    refererUrl = pageUrl
+                )
+                if (decision.blocked) {
+                    tab.recordBlocked("[${decision.reason}] ${decision.matchedRule}")
+                    runOnUiThread {
+                        if (app.tabManager.activeTabId == tab.id) {
+                            updateBlockBadge(tab)
+                        }
+                    }
+                }
+                return decision.blocked
+            }
+        }, com.example.adblock.HeliumBlockEngine.BLOCK_JS_INTERFACE)
     }
 
     private fun sanitizeHttpOrigin(rawOrigin: String?): String? {
@@ -1868,6 +1978,47 @@ class MainActivity : AppCompatActivity() {
             WebViewCompat.addDocumentStartJavaScript(webView, combined, setOf("*"))
         }.getOrNull()?.let { handler ->
             polyfillScriptHandlers[tabId] = handler
+        }
+    }
+
+    private fun syncPrivacyDocumentStartScript(tab: BrowserTab, webView: WebView) {
+        if (!WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) return
+        val fpEnabled = app.prefs.fingerprintProtectionEnabled
+        val blockEnabled = app.blockEngine.globalEnabled
+        val disabledHosts = app.blockEngine.getDisabledSitesSnapshot()
+        val seed = if (tab.isIncognito) {
+            incognitoTabSeeds.getOrPut(tab.id) {
+                kotlin.math.abs(java.util.UUID.randomUUID().hashCode()).coerceAtLeast(1)
+            }
+        } else {
+            app.fingerprintShield.sessionSeed
+        }
+        val sig = "$fpEnabled|$blockEnabled|$seed|${tab.isDesktopMode}|${disabledHosts.sorted().joinToString(",")}"
+        if (tabPrivacySignature[tab.id] == sig) return
+
+        privacyScriptHandlers.remove(tab.id)?.let { runCatching { it.remove() } }
+        tabPrivacySignature[tab.id] = sig
+
+        val scripts = ArrayList<String>(2)
+        if (fpEnabled) {
+            scripts.add(
+                app.fingerprintShield.buildScript(
+                    seedOverride = seed,
+                    isDesktopMode = tab.isDesktopMode,
+                    disabledHosts = disabledHosts,
+                    bypassHosts = app.blockEngine.getEssentialAuthHosts()
+                )
+            )
+        }
+        if (blockEnabled) {
+            scripts.add(app.blockEngine.buildAdTrackerStubScript(disabledHosts))
+        }
+        if (scripts.isEmpty()) return
+        val combined = scripts.joinToString("\n;\n")
+        runCatching {
+            WebViewCompat.addDocumentStartJavaScript(webView, combined, setOf("*"))
+        }.getOrNull()?.let { handler ->
+            privacyScriptHandlers[tab.id] = handler
         }
     }
 
@@ -1954,6 +2105,8 @@ class MainActivity : AppCompatActivity() {
             setGeolocationEnabled(true)
             mediaPlaybackRequiresUserGesture = false
             allowFileAccess = false
+            allowFileAccessFromFileURLs = false
+            allowUniversalAccessFromFileURLs = false
             builtInZoomControls = true
             displayZoomControls = false
             textZoom = tab.zoomPercent
@@ -1963,6 +2116,9 @@ class MainActivity : AppCompatActivity() {
             javaScriptCanOpenWindowsAutomatically = true
             mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
             userAgentString = if (tab.isDesktopMode) DESKTOP_USER_AGENT else defaultMobileUserAgent
+        }
+        if (WebViewFeature.isFeatureSupported(WebViewFeature.SAFE_BROWSING_ENABLE)) {
+            runCatching { WebSettingsCompat.setSafeBrowsingEnabled(webView.settings, true) }
         }
         runCatching {
             val cm = CookieManager.getInstance()
@@ -2000,7 +2156,8 @@ class MainActivity : AppCompatActivity() {
         userAgent: String,
         contentDisposition: String?,
         mimeType: String?,
-        suggestedFileName: String? = null
+        suggestedFileName: String? = null,
+        autoInstallIfApk: Boolean = false
     ) {
         val supported = url.startsWith("http://", ignoreCase = true) ||
             url.startsWith("https://", ignoreCase = true) ||
@@ -2028,11 +2185,13 @@ class MainActivity : AppCompatActivity() {
                 userAgent = userAgent.ifBlank { defaultMobileUserAgent },
                 contentDisposition = contentDisposition,
                 mimeType = mimeType,
-                suggestedFileName = suggestedFileName
+                suggestedFileName = suggestedFileName,
+                autoInstallIfApk = autoInstallIfApk
             )
             Toast.makeText(
                 this,
-                "Downloading $fileName to ${app.prefs.downloadFolderLabel}",
+                if (autoInstallIfApk) "Downloading update… installer will open automatically"
+                else "Downloading $fileName to ${app.prefs.downloadFolderLabel}",
                 Toast.LENGTH_SHORT
             ).show()
         }.onFailure {
@@ -2680,6 +2839,7 @@ class MainActivity : AppCompatActivity() {
             tab.isDesktopMode = checked
             if (wv != null && !tab.isHomePage) {
                 applyWebSettings(wv, tab)
+                syncPrivacyDocumentStartScript(tab, wv)
                 wv.reload()
             }
             dialog.dismiss()
@@ -2736,7 +2896,14 @@ class MainActivity : AppCompatActivity() {
                 app = app,
                 onOpenUrl = { url -> navigateCurrentTab(url) },
                 onDownloadApk = { apkUrl ->
-                    enqueueSystemDownload(apkUrl, defaultMobileUserAgent, null, "application/vnd.android.package-archive")
+                    enqueueSystemDownload(
+                        url = apkUrl,
+                        userAgent = defaultMobileUserAgent,
+                        contentDisposition = null,
+                        mimeType = com.example.downloads.HeliumDownloadManager.APK_MIME_TYPE,
+                        suggestedFileName = "helium-update.apk",
+                        autoInstallIfApk = true
+                    )
                 }
             )
         }
@@ -2782,6 +2949,7 @@ class MainActivity : AppCompatActivity() {
         for ((t, wv) in app.tabManager.getAllWebViews()) {
             applyWebSettings(wv, t)
             syncYoutubeDocumentStartScript(t.id, wv)
+            syncPrivacyDocumentStartScript(t, wv)
         }
         app.tabManager.activeWebView?.let { wv ->
             wv.onResume()
@@ -2835,6 +3003,12 @@ class MainActivity : AppCompatActivity() {
             runCatching { handler.remove() }
         }
         polyfillScriptHandlers.clear()
+        privacyScriptHandlers.values.forEach { handler ->
+            runCatching { handler.remove() }
+        }
+        privacyScriptHandlers.clear()
+        tabPrivacySignature.clear()
+        incognitoTabSeeds.clear()
         loadingTabIds.clear()
         errorTabMessages.clear()
         if (::binding.isInitialized) {

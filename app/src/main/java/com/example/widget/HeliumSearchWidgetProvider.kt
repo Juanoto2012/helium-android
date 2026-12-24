@@ -46,6 +46,8 @@ class HeliumSearchWidgetProvider : AppWidgetProvider() {
         private const val REQ_VOICE = 4102
         private const val REQ_INCOGNITO = 4103
         private const val COMPACT_WIDTH_DP = 190
+        private const val MEDIUM_WIDTH_DP = 220
+        private const val WIDE_WIDTH_DP = 250
 
         fun updateWidget(
             context: Context,
@@ -56,9 +58,14 @@ class HeliumSearchWidgetProvider : AppWidgetProvider() {
             val options = appWidgetManager.getAppWidgetOptions(appWidgetId)
             val minWidthDp = options.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH, 250)
 
-            // Match Chrome widget behavior when resized narrower on the home screen
-            val hintVisibility = if (minWidthDp in 1 until COMPACT_WIDTH_DP) View.GONE else View.VISIBLE
-            views.setViewVisibility(R.id.widget_search_hint, hintVisibility)
+            // Adapt cleanly when resized narrower or wider on the home screen
+            val showHint = minWidthDp <= 0 || minWidthDp >= COMPACT_WIDTH_DP
+            val showSubtitle = minWidthDp <= 0 || minWidthDp >= WIDE_WIDTH_DP
+            val showDivider = minWidthDp <= 0 || minWidthDp >= MEDIUM_WIDTH_DP
+            views.setViewVisibility(R.id.widget_search_hint, if (showHint) View.VISIBLE else View.GONE)
+            views.setViewVisibility(R.id.widget_search_subtitle, if (showSubtitle) View.VISIBLE else View.GONE)
+            views.setViewVisibility(R.id.widget_text_container, if (showHint) View.VISIBLE else View.GONE)
+            views.setViewVisibility(R.id.widget_actions_divider, if (showDivider) View.VISIBLE else View.GONE)
 
             views.setOnClickPendingIntent(
                 R.id.widget_search_bar,

@@ -215,17 +215,34 @@ object SiteDataManager {
         rawHost: String,
         cookieName: String,
         rawHostKey: String = "",
-        path: String = "/"
+        path: String = "/",
+        isSecure: Boolean = false,
+        isHttpOnly: Boolean = false
     ): Boolean {
         val host = normalizeHost(rawHost) ?: return false
         val name = cookieName.trim()
         if (name.isEmpty()) return false
         val cm = CookieManager.getInstance()
-        val origins = linkedSetOf("https://$host", "http://$host", "https://www.$host", "http://www.$host")
+        val isHostPrefix = name.startsWith("__Host-", ignoreCase = false)
+        val isSecurePrefix = name.startsWith("__Secure-", ignoreCase = false)
+
+        val origins = linkedSetOf("https://$host", "https://www.$host")
+        if (!isHostPrefix && !isSecurePrefix && !isSecure) {
+            origins.add("http://$host")
+            origins.add("http://www.$host")
+        }
         val cleanHostKey = rawHostKey.trim().lowercase(Locale.ROOT).trimStart('.')
         if (cleanHostKey.isNotEmpty()) {
             origins.add("https://$cleanHostKey")
-            origins.add("http://$cleanHostKey")
+            if (!cleanHostKey.startsWith("www.")) {
+                origins.add("https://www.$cleanHostKey")
+            }
+            if (!isHostPrefix && !isSecurePrefix && !isSecure) {
+                origins.add("http://$cleanHostKey")
+                if (!cleanHostKey.startsWith("www.")) {
+                    origins.add("http://www.$cleanHostKey")
+                }
+            }
         }
 
         val domains = linkedSetOf(host, ".$host", "www.$host")
@@ -240,67 +257,136 @@ object SiteDataManager {
         }
 
         val paths = linkedSetOf("/")
-        if (path.isNotBlank()) {
+        if (!isHostPrefix && path.isNotBlank()) {
             val normalizedPath = if (path.startsWith('/')) path else "/$path"
             paths.add(normalizedPath)
-            var current = normalizedPath
+            if (normalizedPath.length > 1) {
+                if (normalizedPath.endsWith('/')) {
+                    paths.add(normalizedPath.trimEnd('/'))
+                } else {
+                    paths.add("$normalizedPath/")
+                }
+            }
+            var current = normalizedPath.trimEnd('/')
             while (current.length > 1) {
                 val slash = current.lastIndexOf('/')
                 if (slash <= 0) break
                 current = current.substring(0, slash)
-                if (current.isNotEmpty()) paths.add(current)
+                if (current.isNotEmpty()) {
+                    paths.add(current)
+                    paths.add("$current/")
+                }
             }
+        }
+
+        val expireBase = "$name=; Expires=Thu, 01 Jan 1970 00:00:00 GMT; Max-Age=0"
+        val httpVariants = if (isHttpOnly) {
+            listOf("; HttpOnly", "", "; SameSite=Lax; HttpOnly", "; SameSite=Strict; HttpOnly")
+        } else {
+            listOf("", "; HttpOnly", "; SameSite=Lax", "; SameSite=Strict")
+        }
+        val httpsVariants = buildList {
+            if (!isHostPrefix && !isSecurePrefix) {
+                addAll(httpVariants)
+            }
+            add("; Secure")
+            add("; Secure; HttpOnly")
+            add("; Secure; SameSite=Lax")
+            add("; Secure; SameSite=Strict")
+            add("; Secure; SameSite=None")
+            add("; Secure; SameSite=None; HttpOnly")
+            add("; Secure; SameSite=None; Partitioned")
         }
 
         for (origin in origins) {
             val isHttps = origin.startsWith("https://", ignoreCase = true)
+            val variants = if (isHttps) httpsVariants else httpVariants
             for (p in paths) {
-                cm.setCookie(origin, "$name=; Expires=Thu, 01 Jan 1970 00:00:00 GMT; Max-Age=0; Path=$p")
-                if (isHttps) {
-                    cm.setCookie(origin, "$name=; Expires=Thu, 01 Jan 1970 00:00:00 GMT; Max-Age=0; Path=$p; Secure")
+                // Host-only cookies (mandatory for __Host- prefix)
+                for (attr in variants) {
+                    runCatching { cm.setCookie(origin, "$expireBase; Path=$p$attr") }
                 }
-                for (dom in domains) {
-                    cm.setCookie(
-                        origin,
-                        "$name=; Expires=Thu, 01 Jan 1970 00:00:00 GMT; Max-Age=0; Path=$p; Domain=$dom"
-                    )
-                    if (isHttps) {
-                        cm.setCookie(
-                            origin,
-                            "$name=; Expires=Thu, 01 Jan 1970 00:00:00 GMT; Max-Age=0; Path=$p; Domain=$dom; Secure"
-                        )
+                // __Host- cookies MUST NOT include a Domain attribute
+                if (!isHostPrefix) {
+                    for (dom in domains) {
+                        for (attr in variants) {
+                            runCatching { cm.setCookie(origin, "$expireBase; Path=$p; Domain=$dom$attr") }
+                        }
                     }
                 }
             }
         }
-        cm.flush()
+        runCatching { cm.flush() }
         return true
     }
 
     fun clearSiteCookiesAndStorage(rawHost: String, context: Context? = null): Int {
-        val host = normalizeHost(rawHost) ?: return 0
+        return clearSiteCookiesAndStorageVerified(rawHost, context).first
+    }
+
+    /**
+     * Deletes all cookies and site storage for [rawHost] (including subdomains, HttpOnly,
+     * SameSite=None, Partitioned, __Secure-, and __Host- cookies), performing up to 3
+     * flush+verify passes so Chromium's CookieMonster commits every deletion.
+     *
+     * @return Pair(clearedCount, remainingCount)
+     */
+    fun clearSiteCookiesAndStorageVerified(rawHost: String, context: Context? = null): Pair<Int, Int> {
+        val host = normalizeHost(rawHost) ?: return 0 to 0
         val cm = CookieManager.getInstance()
-        val cookies = getCookiesForHost(host, context)
-
-        for (cookie in cookies) {
-            deleteSingleCookie(
-                rawHost = host,
-                cookieName = cookie.name,
-                rawHostKey = cookie.hostKey,
-                path = cookie.path
-            )
+        val initialCookies = getCookiesForHost(host, context)
+        val discoveredNames = LinkedHashMap<String, CookieItem>()
+        initialCookies.forEach { c ->
+            discoveredNames["${c.name}\u0000${c.hostKey}\u0000${c.path}"] = c
         }
 
-        val origins = linkedSetOf("https://$host", "http://$host", "https://www.$host", "http://www.$host")
-        cookies.mapNotNull { it.hostKey.trim().trimStart('.').takeIf { h -> h.isNotEmpty() } }.forEach { sub ->
-            origins.add("https://$sub")
-            origins.add("http://$sub")
+        val allOrigins = linkedSetOf(
+            "https://$host", "http://$host",
+            "https://www.$host", "http://www.$host",
+            "https://$host/", "http://$host/",
+            "https://www.$host/", "http://www.$host/"
+        )
+
+        var remaining = initialCookies
+        var pass = 0
+        while (pass < 3) {
+            if (remaining.isEmpty() && pass > 0) break
+            val targets = if (pass == 0) initialCookies else remaining
+            for (cookie in targets) {
+                discoveredNames["${cookie.name}\u0000${cookie.hostKey}\u0000${cookie.path}"] = cookie
+                val sub = cookie.hostKey.trim().trimStart('.')
+                if (sub.isNotEmpty()) {
+                    allOrigins.add("https://$sub")
+                    allOrigins.add("http://$sub")
+                    allOrigins.add("https://$sub/")
+                    allOrigins.add("http://$sub/")
+                }
+                deleteSingleCookie(
+                    rawHost = host,
+                    cookieName = cookie.name,
+                    rawHostKey = cookie.hostKey,
+                    path = cookie.path,
+                    isSecure = cookie.isSecure,
+                    isHttpOnly = cookie.isHttpOnly
+                )
+            }
+            for (origin in allOrigins) {
+                runCatching { WebStorage.getInstance().deleteOrigin(origin) }
+            }
+            runCatching { cm.flush() }
+            try {
+                Thread.sleep(if (pass == 0) 60L else 120L)
+            } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
+            }
+            remaining = getCookiesForHost(host, context)
+            pass++
         }
-        for (origin in origins) {
-            runCatching { WebStorage.getInstance().deleteOrigin(origin) }
-        }
-        cm.flush()
-        return cookies.size
+
+        val totalSeen = discoveredNames.size.coerceAtLeast(initialCookies.size)
+        val remainingCount = remaining.size
+        val clearedCount = (totalSeen - remainingCount).coerceAtLeast(0)
+        return clearedCount to remainingCount
     }
 
     fun clearAllCookies(): Int {

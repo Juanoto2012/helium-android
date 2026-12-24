@@ -33,21 +33,36 @@ object HeliumPanels {
         app: HeliumApplication,
         tab: BrowserTab,
         onToggleSite: (Boolean) -> Unit,
+        onRotateFingerprint: () -> Unit = {},
         onOpenFilterLists: () -> Unit
     ) {
         val binding = DialogHeliumBlockBinding.inflate(LayoutInflater.from(activity))
         val host = LanGuard.extractHost(tab.url) ?: "helium://newtab"
         val isWebSite = tab.url.startsWith("http://") || tab.url.startsWith("https://")
+        val siteEnabled = !isWebSite || !app.blockEngine.isSiteDisabled(host)
 
         binding.tvBlockDomain.text = if (isWebSite) host else "Helium Start Page"
         binding.switchSiteShield.isEnabled = isWebSite
-        binding.switchSiteShield.isChecked =
-            app.blockEngine.globalEnabled && (!isWebSite || !app.blockEngine.isSiteDisabled(host))
+        binding.switchSiteShield.isChecked = app.blockEngine.globalEnabled && siteEnabled
 
         binding.tvPageBlockedCount.text = tab.blockedCount.toString()
         binding.tvLifetimeBlockedCount.text = app.blockEngine.totalBlockedLifetime.get().toString()
         binding.tvBlockEngineStats.text =
             "Active rules: ${app.blockEngine.getRuleCountSummary()} • LAN Guard: ${if (app.blockEngine.lanProtectionEnabled) "ON" else "OFF"}"
+
+        fun refreshFpStatus() {
+            val active = app.prefs.fingerprintProtectionEnabled && siteEnabled
+            val seedTag = Integer.toHexString(app.fingerprintShield.sessionSeed).take(6).uppercase()
+            binding.tvFingerprintStatus.text = when {
+                !app.prefs.fingerprintProtectionEnabled -> "Disabled in Settings"
+                !siteEnabled -> "Paused on this site"
+                tab.isIncognito -> "Randomized (ephemeral incognito seed)"
+                else -> "Randomized per site • Seed #$seedTag"
+            }
+            binding.btnRotateFingerprint.isEnabled = app.prefs.fingerprintProtectionEnabled
+            binding.tvFingerprintStatus.alpha = if (active) 1f else 0.65f
+        }
+        refreshFpStatus()
 
         binding.tvBlockedLog.text = if (tab.blockedDetails.isEmpty()) {
             "No trackers or LAN intrusion attempts blocked on this page."
@@ -63,7 +78,13 @@ object HeliumPanels {
             if (isWebSite) {
                 app.blockEngine.setSiteShieldEnabled(host, checked)
                 onToggleSite(checked)
+                refreshFpStatus()
             }
+        }
+        binding.btnRotateFingerprint.setOnClickListener {
+            onRotateFingerprint()
+            refreshFpStatus()
+            Toast.makeText(activity, "Fingerprint seed rotated", Toast.LENGTH_SHORT).show()
         }
         binding.btnBlockManageLists.setOnClickListener {
             dialog.dismiss()
@@ -107,13 +128,19 @@ object HeliumPanels {
 
         if (host != null) {
             builder.setNegativeButton("Delete Cookies ($host)") { _, _ ->
-                val cleared = SiteDataManager.clearSiteCookiesAndStorage(host, activity)
-                app.tabManager.activeWebView?.reload()
-                Toast.makeText(
-                    activity,
-                    "Cleared $cleared cookies and site storage for $host",
-                    Toast.LENGTH_SHORT
-                ).show()
+                Thread {
+                    val (cleared, remaining) = SiteDataManager.clearSiteCookiesAndStorageVerified(host, activity)
+                    activity.runOnUiThread {
+                        if (activity.isFinishing || activity.isDestroyed) return@runOnUiThread
+                        app.tabManager.activeWebView?.reload()
+                        val msg = if (remaining == 0) {
+                            "Deleted all $cleared cookies and site storage for $host"
+                        } else {
+                            "Cleared $cleared cookies for $host ($remaining active/protected)"
+                        }
+                        Toast.makeText(activity, msg, Toast.LENGTH_SHORT).show()
+                    }
+                }.start()
             }
             builder.setNeutralButton("Manage Cookies") { _, _ ->
                 activity.startActivity(
@@ -570,8 +597,11 @@ object HeliumPanels {
                         .setPositiveButton("View Release") { _, _ -> onOpenUrl(info.htmlUrl) }
                         .setNegativeButton("Later", null)
                     if (!info.apkDownloadUrl.isNullOrBlank()) {
-                        builder.setNeutralButton("Download APK") { _, _ ->
+                        builder.setPositiveButton("Download & Install") { _, _ ->
                             onDownloadApk(info.apkDownloadUrl)
+                        }
+                        builder.setNeutralButton("View Release") { _, _ ->
+                            onOpenUrl(info.htmlUrl)
                         }
                     }
                     builder.show()

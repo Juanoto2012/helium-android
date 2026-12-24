@@ -63,6 +63,18 @@ class BrowserPreferences(context: Context) {
         get() = prefs.getBoolean(KEY_SITE_NOTIFICATIONS, true)
         set(value) = prefs.edit().putBoolean(KEY_SITE_NOTIFICATIONS, value).apply()
 
+    var fingerprintProtectionEnabled: Boolean
+        get() = prefs.getBoolean(KEY_FINGERPRINT_PROTECTION, true)
+        set(value) = prefs.edit().putBoolean(KEY_FINGERPRINT_PROTECTION, value).apply()
+
+    var autoUpdateFiltersEnabled: Boolean
+        get() = prefs.getBoolean(KEY_AUTO_UPDATE_FILTERS, true)
+        set(value) = prefs.edit().putBoolean(KEY_AUTO_UPDATE_FILTERS, value).apply()
+
+    var lastFilterAutoUpdateMs: Long
+        get() = prefs.getLong(KEY_LAST_FILTER_AUTO_UPDATE, 0L)
+        set(value) = prefs.edit().putLong(KEY_LAST_FILTER_AUTO_UPDATE, value).apply()
+
     fun applyThemeMode() {
         AppCompatDelegate.setDefaultNightMode(themeMode.nightMode)
     }
@@ -79,5 +91,8 @@ class BrowserPreferences(context: Context) {
         private const val KEY_DAILY_UPDATES = "daily_updates_enabled"
         private const val KEY_LAST_NOTIFIED_UPDATE_TAG = "last_notified_update_tag"
         private const val KEY_SITE_NOTIFICATIONS = "site_notifications_enabled"
+        private const val KEY_FINGERPRINT_PROTECTION = "fingerprint_protection_enabled"
+        private const val KEY_AUTO_UPDATE_FILTERS = "auto_update_filters_enabled"
+        private const val KEY_LAST_FILTER_AUTO_UPDATE = "last_filter_auto_update_ms"
     }
 }

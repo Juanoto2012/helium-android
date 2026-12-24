@@ -140,7 +140,10 @@ object HeliumNotificationHelper {
                 val size = if (entry.totalBytes > 0L) HeliumDownloadManager.formatBytes(entry.totalBytes)
                 else if (entry.bytesDownloaded > 0L) HeliumDownloadManager.formatBytes(entry.bytesDownloaded)
                 else ""
-                "Download complete" to listOf(entry.fileName, size).filter { it.isNotBlank() }.joinToString(" • ")
+                val isApk = entry.fileName.endsWith(".apk", ignoreCase = true) ||
+                    entry.mimeType.equals(HeliumDownloadManager.APK_MIME_TYPE, ignoreCase = true)
+                val doneTitle = if (isApk) "APK ready to install" else "Download complete"
+                doneTitle to listOf(entry.fileName, size).filter { it.isNotBlank() }.joinToString(" • ")
             }
             DownloadEntry.STATUS_CANCELLED -> "Download cancelled" to entry.fileName
             else -> "Download failed" to entry.fileName

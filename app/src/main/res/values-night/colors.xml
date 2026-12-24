@@ -24,9 +24,14 @@
     <color name="helium_incognito_accent">#8AB4F8</color>
 
     <!-- Search Widget (Dark) -->
-    <color name="helium_widget_bg">#252526</color>
-    <color name="helium_widget_border">#3C4043</color>
-    <color name="helium_widget_text">#B8BCC2</color>
-    <color name="helium_widget_icon">#E3E3E3</color>
+    <color name="helium_widget_bg">#202227</color>
+    <color name="helium_widget_border">#3A3E47</color>
+    <color name="helium_widget_text">#ECEEF2</color>
+    <color name="helium_widget_subtext">#9BA1AC</color>
+    <color name="helium_widget_icon">#DDE2EA</color>
+    <color name="helium_widget_divider">#383D47</color>
+    <color name="helium_widget_logo_bg">#2B3040</color>
+    <color name="helium_widget_chip_bg">#2F3648</color>
+    <color name="helium_widget_chip_icon">#A8C7FA</color>
     <color name="helium_widget_ripple">#26FFFFFF</color>
 </resources>

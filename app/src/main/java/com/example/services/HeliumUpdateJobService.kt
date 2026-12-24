@@ -35,12 +35,22 @@ class HeliumUpdateJobService : JobService() {
                 result.onSuccess { info ->
                     if (info.isUpdateAvailable && app.prefs.lastNotifiedUpdateTag != info.latestTag) {
                         app.prefs.lastNotifiedUpdateTag = info.latestTag
-                        HeliumNotificationHelper.showUpdateAvailable(
-                            context = applicationContext,
-                            latestTag = info.latestTag,
-                            currentVersion = info.currentVersion,
-                            releaseUrl = info.htmlUrl
-                        )
+                        val apkUrl = info.apkDownloadUrl
+                        if (!apkUrl.isNullOrBlank()) {
+                            app.downloadManager.enqueue(
+                                url = apkUrl,
+                                mimeType = com.example.downloads.HeliumDownloadManager.APK_MIME_TYPE,
+                                suggestedFileName = "helium-${info.latestVersion}.apk",
+                                autoInstallIfApk = true
+                            )
+                        } else {
+                            HeliumNotificationHelper.showUpdateAvailable(
+                                context = applicationContext,
+                                latestTag = info.latestTag,
+                                currentVersion = info.currentVersion,
+                                releaseUrl = info.htmlUrl
+                            )
+                        }
                     }
                 }
             } finally {

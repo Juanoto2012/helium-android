@@ -37,6 +37,7 @@
     <string name="widget_search_label">Helium Search</string>
     <string name="widget_search_description">Quick search bar with voice and Incognito shortcuts</string>
     <string name="widget_search_hint">Search or type URL</string>
+    <string name="widget_search_subtitle">Adblock • Fingerprint shield</string>
     <string name="cd_widget_search">Search with Helium</string>
     <string name="cd_widget_voice_search">Voice search</string>
     <string name="cd_widget_incognito">New Incognito tab</string>

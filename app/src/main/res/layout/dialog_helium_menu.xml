@@ -565,7 +565,7 @@
                     android:id="@+id/tvMenuAboutVersion"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:text="v1.0.3-fix"
+                    android:text="v1.0.4"
                     android:textColor="?attr/colorOnSurfaceVariant"
                     android:textSize="11sp" />
             </LinearLayout>

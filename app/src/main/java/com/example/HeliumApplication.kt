@@ -8,6 +8,7 @@ import com.example.data.FaviconStore
 import com.example.data.SitePermissionManager
 import com.example.downloads.HeliumDownloadManager
 import com.example.notifications.HeliumNotificationHelper
+import com.example.privacy.FingerprintShield
 import com.example.services.HeliumServices
 import com.example.services.HeliumUpdateJobService
 import com.example.tabs.TabManager
@@ -27,6 +28,8 @@ class HeliumApplication : Application() {
     lateinit var faviconStore: FaviconStore
         private set
     lateinit var blockEngine: HeliumBlockEngine
+        private set
+    lateinit var fingerprintShield: FingerprintShield
         private set
     lateinit var services: HeliumServices
         private set
@@ -50,6 +53,7 @@ class HeliumApplication : Application() {
         database = BrowserDatabase(this)
         faviconStore = FaviconStore(this)
         blockEngine = HeliumBlockEngine(this)
+        fingerprintShield = FingerprintShield()
         services = HeliumServices(this)
         downloadManager = HeliumDownloadManager(this, database, prefs)
         sitePermissions = SitePermissionManager(this)
@@ -58,6 +62,14 @@ class HeliumApplication : Application() {
 
         appScope.launch {
             blockEngine.ensureInitialized()
+            if (prefs.autoUpdateFiltersEnabled &&
+                blockEngine.shouldAutoUpdateLists(prefs.lastFilterAutoUpdateMs)
+            ) {
+                val result = blockEngine.updateEnabledLists()
+                if (result.succeeded > 0) {
+                    prefs.lastFilterAutoUpdateMs = System.currentTimeMillis()
+                }
+            }
         }
     }
 }

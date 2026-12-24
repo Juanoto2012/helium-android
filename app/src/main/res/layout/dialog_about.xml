@@ -27,7 +27,7 @@
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
         android:layout_marginTop="4dp"
-        android:text="v1.0.3-fix • Lightweight Android Edition"
+        android:text="v1.0.4 • Lightweight Android Edition"
         android:textColor="?attr/colorOnSurfaceVariant"
         android:textSize="13sp" />
 
@@ -37,7 +37,7 @@
         android:layout_height="wrap_content"
         android:layout_marginTop="14dp"
         android:gravity="center"
-        android:text="Privacy-first, ultra-compact Android WebView fork with Helium Block (uBlock Origin, Dan Pollock, HaGeZi, StevenBlack, YouTube Adblock, LAN Intrusion Guard), local !Bangs, and fast live tabs."
+        android:text="Privacy-first, ultra-compact Android WebView browser with Desktop Helium-style Fingerprint Randomization, upgraded Helium Block (EasyList, EasyPrivacy, uBlock Origin, AdGuard, Peter Lowe, Dan Pollock, HaGeZi, NoCoin, YouTube Adblock, LAN Guard), local !Bangs, and live tabs."
         android:textColor="?attr/colorOnSurfaceVariant"
         android:textSize="13sp" />
 

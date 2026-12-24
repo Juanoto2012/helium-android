@@ -54,17 +54,26 @@ object GitHubUpdateChecker {
             val htmlUrl = json.optString("html_url", RELEASES_PAGE_URL).ifBlank { RELEASES_PAGE_URL }
 
             var apkUrl: String? = null
+            var fallbackApkUrl: String? = null
             val assets = json.optJSONArray("assets")
             if (assets != null) {
                 for (i in 0 until assets.length()) {
                     val a = assets.optJSONObject(i) ?: continue
                     val assetName = a.optString("name", "")
+                    val downloadUrl = a.optString("browser_download_url", "").takeIf {
+                        it.startsWith("https://", ignoreCase = true)
+                    } ?: continue
                     if (assetName.endsWith(".apk", ignoreCase = true)) {
-                        apkUrl = a.optString("browser_download_url", "").takeIf { it.isNotBlank() }
-                        break
+                        if (fallbackApkUrl == null) fallbackApkUrl = downloadUrl
+                        val lower = assetName.lowercase()
+                        if (lower.contains("universal") || lower.contains("arm64") || !lower.contains("x86")) {
+                            apkUrl = downloadUrl
+                            break
+                        }
                     }
                 }
             }
+            if (apkUrl == null) apkUrl = fallbackApkUrl
 
             Result.success(
                 GitHubReleaseInfo(

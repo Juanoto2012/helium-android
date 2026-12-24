@@ -1,17 +1,23 @@
 package com.example.downloads
 
+import android.content.ActivityNotFoundException
+import android.content.ClipData
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
+import android.os.Handler
+import android.os.Looper
 import android.provider.DocumentsContract
 import android.provider.MediaStore
+import android.provider.Settings
 import android.util.Base64
 import android.webkit.CookieManager
 import android.webkit.MimeTypeMap
 import android.webkit.URLUtil
+import android.widget.Toast
 import androidx.core.content.FileProvider
 import com.example.data.BrowserDatabase
 import com.example.data.BrowserPreferences
@@ -30,11 +36,15 @@ import java.io.FileOutputStream
 import java.io.OutputStream
 import java.net.HttpURLConnection
 import java.net.URL
+import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 
 /**
- * Integrated in-app download manager supporting user-selected Storage Access Framework (SAF)
- * folders, MediaStore Downloads on Android 10+, live progress tracking, cancel/retry, and data: URLs.
+ * Integrated in-app download manager supporting:
+ * - User-selected Storage Access Framework (SAF) folders & MediaStore Downloads (Android 10+)
+ * - Real file opening with accurate MIME resolution, FileProvider URIs, and ClipData read grants
+ * - Physical file deletion from SAF, MediaStore, and app storage
+ * - Automatic APK update download into cache/updates and system PackageInstaller launch
  */
 class HeliumDownloadManager(
     private val context: Context,
@@ -43,6 +53,7 @@ class HeliumDownloadManager(
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val activeJobs = ConcurrentHashMap<Long, Job>()
+    private val autoInstallIds = ConcurrentHashMap.newKeySet<Long>()
 
     private val _downloads = MutableStateFlow<List<DownloadEntry>>(emptyList())
     val downloads: StateFlow<List<DownloadEntry>> = _downloads.asStateFlow()
@@ -60,18 +71,20 @@ class HeliumDownloadManager(
         userAgent: String = "",
         contentDisposition: String? = null,
         mimeType: String? = null,
-        suggestedFileName: String? = null
+        suggestedFileName: String? = null,
+        autoInstallIfApk: Boolean = false
     ): Long {
-        val safeMime = resolveMimeType(url, mimeType)
+        val prelimMime = resolveMimeType(url, mimeType, suggestedFileName)
         val fileName = sanitizeFileName(
             suggestedFileName?.takeIf { it.isNotBlank() }
                 ?: if (url.startsWith("data:", ignoreCase = true)) {
-                    val ext = MimeTypeMap.getSingleton().getExtensionFromMimeType(safeMime) ?: "bin"
+                    val ext = MimeTypeMap.getSingleton().getExtensionFromMimeType(prelimMime) ?: "bin"
                     "helium_image_${System.currentTimeMillis()}.$ext"
                 } else {
-                    URLUtil.guessFileName(url, contentDisposition, safeMime)
+                    URLUtil.guessFileName(url, contentDisposition, prelimMime)
                 }
         )
+        val safeMime = resolveMimeType(url, mimeType, fileName)
 
         val entryId = database.insertDownloadTask(
             fileName = fileName,
@@ -79,6 +92,9 @@ class HeliumDownloadManager(
             mimeType = safeMime,
             status = DownloadEntry.STATUS_DOWNLOADING
         )
+        if (autoInstallIfApk && isApkFile(fileName, safeMime)) {
+            autoInstallIds.add(entryId)
+        }
         refresh()
         HeliumNotificationHelper.showDownloadProgress(context, entryId, fileName, 0L, 0L)
 
@@ -86,60 +102,367 @@ class HeliumDownloadManager(
             if (url.startsWith("data:", ignoreCase = true)) {
                 handleDataUrlDownload(entryId, url, fileName, safeMime)
             } else {
-                handleHttpDownload(entryId, url, userAgent, fileName, safeMime)
+                handleHttpDownload(
+                    id = entryId,
+                    url = url,
+                    userAgent = userAgent,
+                    fileName = fileName,
+                    mimeType = safeMime,
+                    isAppUpdate = autoInstallIfApk && isApkFile(fileName, safeMime)
+                )
             }
         }
         activeJobs[entryId] = job
-        job.invokeOnCompletion { activeJobs.remove(entryId) }
+        job.invokeOnCompletion {
+            activeJobs.remove(entryId)
+            autoInstallIds.remove(entryId)
+        }
         return entryId
     }
 
     fun cancel(entryId: Long) {
         activeJobs.remove(entryId)?.cancel()
+        autoInstallIds.remove(entryId)
         database.updateDownloadStatus(entryId, DownloadEntry.STATUS_CANCELLED, null)
         HeliumNotificationHelper.cancelDownloadNotification(context, entryId)
         refresh()
     }
 
-    fun retry(entry: DownloadEntry, userAgent: String = "") {
+    fun retry(entry: DownloadEntry, userAgent: String = "", autoInstallIfApk: Boolean = false) {
         activeJobs.remove(entry.id)?.cancel()
+        autoInstallIds.remove(entry.id)
+        val isApk = isApkFile(entry.fileName, entry.mimeType)
+        if (autoInstallIfApk && isApk) {
+            autoInstallIds.add(entry.id)
+        }
         database.updateDownloadProgress(entry.id, 0L, 0L, DownloadEntry.STATUS_DOWNLOADING)
         refresh()
         HeliumNotificationHelper.showDownloadProgress(context, entry.id, entry.fileName, 0L, 0L)
         val job = scope.launch {
+            // Remove any leftover partial file before retrying
+            deletePhysicalFile(entry.localUri, entry.fileName)
             if (entry.url.startsWith("data:", ignoreCase = true)) {
                 handleDataUrlDownload(entry.id, entry.url, entry.fileName, entry.mimeType)
             } else {
-                handleHttpDownload(entry.id, entry.url, userAgent, entry.fileName, entry.mimeType)
+                handleHttpDownload(
+                    id = entry.id,
+                    url = entry.url,
+                    userAgent = userAgent,
+                    fileName = entry.fileName,
+                    mimeType = resolveMimeType(entry.url, entry.mimeType, entry.fileName),
+                    isAppUpdate = autoInstallIfApk && isApk
+                )
             }
         }
         activeJobs[entry.id] = job
-        job.invokeOnCompletion { activeJobs.remove(entry.id) }
+        job.invokeOnCompletion {
+            activeJobs.remove(entry.id)
+            autoInstallIds.remove(entry.id)
+        }
     }
 
-    fun delete(entryId: Long) {
+    /**
+     * Removes the download record AND deletes the actual file from the download folder
+     * (SAF tree, MediaStore Downloads, app-specific Downloads, or cache/updates).
+     */
+    fun delete(entryId: Long, deleteFile: Boolean = true, onDone: ((Boolean) -> Unit)? = null) {
+        val existing = database.getDownloads().firstOrNull { it.id == entryId }
         activeJobs.remove(entryId)?.cancel()
+        autoInstallIds.remove(entryId)
         database.deleteDownload(entryId)
         HeliumNotificationHelper.cancelDownloadNotification(context, entryId)
         refresh()
+
+        if (!deleteFile || existing == null) {
+            onDone?.invoke(false)
+            return
+        }
+        scope.launch {
+            val fileDeleted = deletePhysicalFile(existing.localUri, existing.fileName)
+            onDone?.invoke(fileDeleted)
+        }
     }
 
-    fun clearAll() {
-        val currentIds = database.getDownloads().map { it.id }
+    fun clearAll(deleteFiles: Boolean = true, onDone: ((Int) -> Unit)? = null) {
+        val snapshot = database.getDownloads()
         activeJobs.values.forEach { it.cancel() }
         activeJobs.clear()
-        currentIds.forEach { HeliumNotificationHelper.cancelDownloadNotification(context, it) }
+        autoInstallIds.clear()
+        snapshot.forEach { HeliumNotificationHelper.cancelDownloadNotification(context, it.id) }
         database.clearDownloads()
         refresh()
+
+        if (!deleteFiles || snapshot.isEmpty()) {
+            onDone?.invoke(0)
+            return
+        }
+        scope.launch {
+            var deletedCount = 0
+            for (entry in snapshot) {
+                if (deletePhysicalFile(entry.localUri, entry.fileName)) {
+                    deletedCount++
+                }
+            }
+            onDone?.invoke(deletedCount)
+        }
     }
 
     fun buildOpenIntent(entry: DownloadEntry): Intent? {
         val rawUri = entry.localUri ?: return null
-        val uri = runCatching { Uri.parse(rawUri) }.getOrNull() ?: return null
+        val parsedUri = runCatching { Uri.parse(rawUri) }.getOrNull() ?: return null
+        val safeUri = ensureContentUri(parsedUri) ?: return null
+        val mime = resolveMimeType(entry.url, entry.mimeType, entry.fileName)
         return Intent(Intent.ACTION_VIEW).apply {
-            setDataAndType(uri, entry.mimeType.ifBlank { "*/*" })
+            setDataAndType(safeUri, mime)
+            clipData = ClipData.newRawUri(entry.fileName, safeUri)
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
         }
+    }
+
+    /**
+     * Opens a completed download safely, handling APK install permissions, accurate MIME types,
+     * missing files, and chooser fallbacks.
+     */
+    fun openEntry(uiContext: Context, entry: DownloadEntry): Boolean {
+        val rawUri = entry.localUri
+        if (rawUri.isNullOrBlank()) {
+            showToast(uiContext, "File path unavailable", Toast.LENGTH_SHORT)
+            return false
+        }
+        val parsedUri = runCatching { Uri.parse(rawUri) }.getOrNull()
+        if (parsedUri == null || !doesUriExist(parsedUri)) {
+            showToast(uiContext, "File was moved or deleted", Toast.LENGTH_SHORT)
+            return false
+        }
+
+        val mime = resolveMimeType(entry.url, entry.mimeType, entry.fileName)
+        if (isApkFile(entry.fileName, mime)) {
+            return launchApkInstaller(uiContext, entry, showPermissionPrompt = true)
+        }
+
+        val openIntent = buildOpenIntent(entry) ?: run {
+            showToast(uiContext, "Unable to open ${entry.fileName}", Toast.LENGTH_SHORT)
+            return false
+        }
+        return try {
+            uiContext.startActivity(openIntent)
+            true
+        } catch (_: ActivityNotFoundException) {
+            // Retry once with wildcard MIME via chooser so user can pick a compatible viewer
+            val safeUri = openIntent.data ?: return false
+            val fallback = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(safeUri, "*/*")
+                clipData = ClipData.newRawUri(entry.fileName, safeUri)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            val chooser = Intent.createChooser(fallback, "Open ${entry.fileName}").apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            runCatching {
+                uiContext.startActivity(chooser)
+                true
+            }.getOrElse {
+                showToast(uiContext, "No app available to open ${entry.fileName}", Toast.LENGTH_SHORT)
+                false
+            }
+        } catch (_: SecurityException) {
+            showToast(uiContext, "Permission denied opening ${entry.fileName}", Toast.LENGTH_SHORT)
+            false
+        } catch (_: Exception) {
+            showToast(uiContext, "Unable to open ${entry.fileName}", Toast.LENGTH_SHORT)
+            false
+        }
+    }
+
+    /**
+     * Launches Android's system PackageInstaller for a downloaded APK update.
+     * On Android 8+, opens the "Install unknown apps" settings screen if not yet granted.
+     */
+    fun launchApkInstaller(
+        launchContext: Context,
+        entry: DownloadEntry,
+        showPermissionPrompt: Boolean
+    ): Boolean {
+        val rawUri = entry.localUri ?: return false
+        val parsedUri = runCatching { Uri.parse(rawUri) }.getOrNull() ?: return false
+        val safeUri = ensureContentUri(parsedUri) ?: return false
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+            !context.packageManager.canRequestPackageInstalls()
+        ) {
+            if (showPermissionPrompt) {
+                val permIntent = Intent(
+                    Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                    Uri.parse("package:${context.packageName}")
+                ).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                runCatching {
+                    launchContext.startActivity(permIntent)
+                    showToast(
+                        launchContext,
+                        "Allow 'Install unknown apps' to install ${entry.fileName}",
+                        Toast.LENGTH_LONG
+                    )
+                }.onFailure {
+                    showToast(
+                        launchContext,
+                        "Enable 'Install unknown apps' in Settings to install APK",
+                        Toast.LENGTH_LONG
+                    )
+                }
+            }
+            return false
+        }
+
+        val installIntent = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(safeUri, APK_MIME_TYPE)
+            clipData = ClipData.newRawUri(entry.fileName, safeUri)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        return runCatching {
+            launchContext.startActivity(installIntent)
+            true
+        }.getOrElse {
+            if (showPermissionPrompt) {
+                showToast(launchContext, "Unable to start APK installer", Toast.LENGTH_SHORT)
+            }
+            false
+        }
+    }
+
+    private fun showToast(toastContext: Context, message: String, duration: Int) {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            runCatching { Toast.makeText(toastContext, message, duration).show() }
+        } else {
+            Handler(Looper.getMainLooper()).post {
+                runCatching { Toast.makeText(toastContext.applicationContext, message, duration).show() }
+            }
+        }
+    }
+
+    private fun ensureContentUri(uri: Uri): Uri? {
+        if (uri.scheme.equals("content", ignoreCase = true)) return uri
+        if (uri.scheme.equals("file", ignoreCase = true)) {
+            val filePath = uri.path ?: return null
+            val file = File(filePath)
+            if (!file.exists()) return null
+            return runCatching {
+                FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+            }.getOrNull()
+        }
+        return null
+    }
+
+    private fun doesUriExist(uri: Uri): Boolean {
+        return when (uri.scheme?.lowercase(Locale.ROOT)) {
+            "file" -> uri.path?.let { File(it).exists() } ?: false
+            "content" -> {
+                resolveAppLocalFile(uri)?.let { return it.exists() }
+                runCatching {
+                    context.contentResolver.openAssetFileDescriptor(uri, "r")?.use { true } ?: false
+                }.getOrDefault(false)
+            }
+            else -> false
+        }
+    }
+
+    private fun deletePhysicalFile(localUriStr: String?, fileName: String): Boolean {
+        val resolver = context.contentResolver
+        var deleted = false
+
+        if (!localUriStr.isNullOrBlank()) {
+            val uri = runCatching { Uri.parse(localUriStr) }.getOrNull()
+            if (uri != null) {
+                when (uri.scheme?.lowercase(Locale.ROOT)) {
+                    "file" -> {
+                        val f = uri.path?.let { File(it) }
+                        if (f != null && f.exists()) {
+                            deleted = runCatching { f.delete() }.getOrDefault(false)
+                        }
+                    }
+                    "content" -> {
+                        // 1. If served by our FileProvider, delete the underlying File directly
+                        val localFile = resolveAppLocalFile(uri)
+                        if (localFile != null && localFile.exists()) {
+                            deleted = runCatching { localFile.delete() }.getOrDefault(false)
+                        }
+                        // 2. SAF Document tree URI
+                        if (!deleted && DocumentsContract.isDocumentUri(context, uri)) {
+                            deleted = runCatching {
+                                DocumentsContract.deleteDocument(resolver, uri)
+                            }.getOrDefault(false)
+                        }
+                        // 3. MediaStore Downloads URI or generic ContentResolver delete
+                        if (!deleted) {
+                            deleted = runCatching {
+                                resolver.delete(uri, null, null) > 0
+                            }.getOrDefault(false)
+                        }
+                    }
+                }
+            }
+        }
+
+        // Fallback cleanup for matching MediaStore Downloads row only when no URI was recorded
+        if (!deleted && localUriStr.isNullOrBlank() && fileName.isNotBlank() &&
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
+        ) {
+            runCatching {
+                val rows = resolver.delete(
+                    MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+                    "${MediaStore.Downloads.DISPLAY_NAME} = ?",
+                    arrayOf(fileName)
+                )
+                if (rows > 0) deleted = true
+            }
+        }
+
+        // Fallback cleanup for app-specific download/update directories if still present
+        if (!deleted && fileName.isNotBlank() && localUriStr.isNullOrBlank()) {
+            val safeName = sanitizeFileName(fileName)
+            listOfNotNull(
+                context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS),
+                File(context.cacheDir, "updates")
+            ).forEach { dir ->
+                val candidate = File(dir, safeName)
+                if (candidate.exists() && isInsideDir(candidate, dir)) {
+                    if (runCatching { candidate.delete() }.getOrDefault(false)) deleted = true
+                }
+            }
+        }
+
+        return deleted
+    }
+
+    /**
+     * Resolves a FileProvider URI owned by this app back to its backing File strictly
+     * within allowed app directories (prevents path traversal).
+     */
+    private fun resolveAppLocalFile(uri: Uri): File? {
+        if (uri.authority != "${context.packageName}.fileprovider") return null
+        val segments = uri.pathSegments ?: return null
+        if (segments.size < 2) return null
+        val rootName = segments[0]
+        val relPath = segments.drop(1).joinToString("/")
+        if (relPath.isBlank() || relPath.contains("..")) return null
+
+        val baseDir = when (rootName) {
+            "downloads" -> context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)
+            "internal_downloads" -> context.filesDir
+            "updates" -> File(context.cacheDir, "updates")
+            else -> null
+        } ?: return null
+
+        val target = File(baseDir, relPath)
+        return if (isInsideDir(target, baseDir)) target else null
+    }
+
+    private fun isInsideDir(file: File, dir: File): Boolean {
+        return runCatching {
+            val dirCanon = dir.canonicalPath + File.separator
+            file.canonicalPath.startsWith(dirCanon)
+        }.getOrDefault(false)
     }
 
     private fun handleDataUrlDownload(id: Long, dataUrl: String, fileName: String, mimeType: String) {
@@ -154,7 +477,7 @@ class HeliumDownloadManager(
             } else {
                 Uri.decode(payload).toByteArray(Charsets.UTF_8)
             }
-            target = openOutputTarget(fileName, mimeType)
+            target = openOutputTarget(fileName, mimeType, isAppUpdate = false)
             target.stream.use { it.write(bytes) }
             target.onComplete()
             database.updateDownloadProgress(id, bytes.size.toLong(), bytes.size.toLong(), DownloadEntry.STATUS_COMPLETED)
@@ -179,7 +502,8 @@ class HeliumDownloadManager(
         url: String,
         userAgent: String,
         fileName: String,
-        mimeType: String
+        mimeType: String,
+        isAppUpdate: Boolean
     ) {
         var conn: HttpURLConnection? = null
         var target: OutputTarget? = null
@@ -188,13 +512,13 @@ class HeliumDownloadManager(
             var redirects = 0
             while (true) {
                 val parsed = URL(currentUrl)
-                val proto = parsed.protocol.lowercase()
+                val proto = parsed.protocol.lowercase(Locale.ROOT)
                 if (proto != "https" && proto != "http") {
                     throw IllegalArgumentException("Unsupported download scheme: $proto")
                 }
                 val c = (parsed.openConnection() as HttpURLConnection).apply {
-                    connectTimeout = 12_000
-                    readTimeout = 25_000
+                    connectTimeout = 15_000
+                    readTimeout = 30_000
                     instanceFollowRedirects = false
                     if (userAgent.isNotBlank()) setRequestProperty("User-Agent", userAgent)
                     runCatching { CookieManager.getInstance().getCookie(currentUrl) }
@@ -208,7 +532,7 @@ class HeliumDownloadManager(
                     val location = c.getHeaderField("Location")
                     c.disconnect()
                     conn = null
-                    if (location.isNullOrBlank() || redirects >= 5) {
+                    if (location.isNullOrBlank() || redirects >= 8) {
                         throw IllegalStateException("Too many redirects")
                     }
                     currentUrl = URL(parsed, location).toString()
@@ -228,8 +552,9 @@ class HeliumDownloadManager(
 
             val activeConn = conn
             val total = activeConn.contentLengthLong.coerceAtLeast(0L)
-            val finalMime = activeConn.contentType?.substringBefore(';')?.trim()?.takeIf { it.isNotBlank() } ?: mimeType
-            target = openOutputTarget(fileName, finalMime)
+            val headerMime = activeConn.contentType?.substringBefore(';')?.trim()?.takeIf { it.isNotBlank() }
+            val finalMime = resolveMimeType(currentUrl, headerMime ?: mimeType, fileName)
+            target = openOutputTarget(fileName, finalMime, isAppUpdate = isAppUpdate)
             HeliumNotificationHelper.showDownloadProgress(context, id, fileName, 0L, total)
 
             var downloaded = 0L
@@ -263,8 +588,14 @@ class HeliumDownloadManager(
             target.onComplete()
             database.updateDownloadProgress(id, downloaded, if (total > 0) total else downloaded, DownloadEntry.STATUS_COMPLETED)
             database.updateDownloadStatus(id, DownloadEntry.STATUS_COMPLETED, target.uri.toString())
-            database.getDownloads().firstOrNull { it.id == id }?.let {
-                HeliumNotificationHelper.showDownloadFinished(context, it, buildOpenIntent(it))
+            val finished = database.getDownloads().firstOrNull { it.id == id }
+            if (finished != null) {
+                val shouldAutoInstall = autoInstallIds.remove(id) || isAppUpdate
+                HeliumNotificationHelper.showDownloadFinished(context, finished, buildOpenIntent(finished))
+                if (shouldAutoInstall && isApkFile(finished.fileName, finalMime)) {
+                    // Launch system PackageInstaller immediately after update APK download completes
+                    launchApkInstaller(context, finished, showPermissionPrompt = true)
+                }
             }
         } catch (_: kotlinx.coroutines.CancellationException) {
             target?.onCancel()
@@ -293,7 +624,20 @@ class HeliumDownloadManager(
         val onCancel: () -> Unit = {}
     )
 
-    private fun openOutputTarget(fileName: String, mimeType: String): OutputTarget {
+    private fun openOutputTarget(fileName: String, mimeType: String, isAppUpdate: Boolean): OutputTarget {
+        // 0. App update APKs go to cache/updates served via FileProvider for reliable PackageInstaller launch
+        if (isAppUpdate) {
+            val dir = File(context.cacheDir, "updates").apply { mkdirs() }
+            val file = File(dir, sanitizeFileName(fileName))
+            if (file.exists()) runCatching { file.delete() }
+            val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+            return OutputTarget(
+                uri = uri,
+                stream = FileOutputStream(file),
+                onCancel = { runCatching { file.delete() } }
+            )
+        }
+
         val resolver = context.contentResolver
 
         // 1. User-selected custom SAF folder (preferred when set)
@@ -308,7 +652,7 @@ class HeliumDownloadManager(
                 DocumentsContract.createDocument(resolver, parentDocUri, mimeType, fileName)
             }.getOrNull()
             if (created != null) {
-                val os = resolver.openOutputStream(created, "w")
+                val os = runCatching { resolver.openOutputStream(created, "w") }.getOrNull()
                 if (os != null) {
                     return OutputTarget(
                         uri = created,
@@ -374,31 +718,85 @@ class HeliumDownloadManager(
         return candidate
     }
 
-    private fun sanitizeFileName(raw: String): String {
-        return raw.replace(Regex("[\\\\/:*?\"<>|]"), "_").trim().ifBlank { "download_${System.currentTimeMillis()}" }
+    internal fun sanitizeFileName(raw: String): String {
+        val cleaned = raw.replace(Regex("[\\\\/:*?\"<>|]"), "_")
+            .replace("..", "_")
+            .trim()
+        return cleaned.ifBlank { "download_${System.currentTimeMillis()}" }
     }
 
-    private fun resolveMimeType(url: String, hinted: String?): String {
+    internal fun isApkFile(fileName: String, mimeType: String?): Boolean {
+        return fileName.endsWith(".apk", ignoreCase = true) ||
+            mimeType.equals(APK_MIME_TYPE, ignoreCase = true)
+    }
+
+    internal fun resolveMimeType(url: String, hinted: String?, fileName: String? = null): String {
         if (url.startsWith("data:", ignoreCase = true)) {
             return url.substringAfter("data:").substringBefore(';').substringBefore(',').ifBlank { "application/octet-stream" }
         }
-        if (!hinted.isNullOrBlank() && hinted != "application/octet-stream") return hinted
-        val cleanUrl = url.substringBefore('?').substringBefore('#')
-        val ext = MimeTypeMap.getFileExtensionFromUrl(cleanUrl)
-        if (!ext.isNullOrBlank()) {
-            MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext.lowercase())?.let { return it }
+        val nameExt = fileName?.substringAfterLast('.', "")?.lowercase(Locale.ROOT).orEmpty()
+        if (nameExt == "apk") return APK_MIME_TYPE
+        if (!hinted.isNullOrBlank() && hinted != "application/octet-stream" && hinted != "*/*") {
+            return hinted
         }
-        return hinted?.takeIf { it.isNotBlank() } ?: "application/octet-stream"
+        if (nameExt.isNotBlank() && nameExt != fileName?.lowercase(Locale.ROOT)) {
+            MimeTypeMap.getSingleton().getMimeTypeFromExtension(nameExt)?.let { return it }
+            EXTRA_MIME_MAP[nameExt]?.let { return it }
+        }
+        val cleanUrl = url.substringBefore('?').substringBefore('#')
+        val urlExt = MimeTypeMap.getFileExtensionFromUrl(cleanUrl)?.lowercase(Locale.ROOT).orEmpty()
+        if (urlExt == "apk") return APK_MIME_TYPE
+        if (urlExt.isNotBlank()) {
+            MimeTypeMap.getSingleton().getMimeTypeFromExtension(urlExt)?.let { return it }
+            EXTRA_MIME_MAP[urlExt]?.let { return it }
+        }
+        return hinted?.takeIf { it.isNotBlank() } ?: "*/*"
     }
 
     companion object {
+        const val APK_MIME_TYPE = "application/vnd.android.package-archive"
+
+        private val EXTRA_MIME_MAP = mapOf(
+            "pdf" to "application/pdf",
+            "zip" to "application/zip",
+            "rar" to "application/vnd.rar",
+            "7z" to "application/x-7z-compressed",
+            "tar" to "application/x-tar",
+            "gz" to "application/gzip",
+            "mp3" to "audio/mpeg",
+            "m4a" to "audio/mp4",
+            "flac" to "audio/flac",
+            "ogg" to "audio/ogg",
+            "wav" to "audio/wav",
+            "mp4" to "video/mp4",
+            "webm" to "video/webm",
+            "mkv" to "video/x-matroska",
+            "jpg" to "image/jpeg",
+            "jpeg" to "image/jpeg",
+            "png" to "image/png",
+            "webp" to "image/webp",
+            "gif" to "image/gif",
+            "svg" to "image/svg+xml",
+            "txt" to "text/plain",
+            "csv" to "text/csv",
+            "json" to "application/json",
+            "xml" to "application/xml",
+            "html" to "text/html",
+            "doc" to "application/msword",
+            "docx" to "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            "xls" to "application/vnd.ms-excel",
+            "xlsx" to "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            "ppt" to "application/vnd.ms-powerpoint",
+            "pptx" to "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+        )
+
         fun formatBytes(bytes: Long): String {
             if (bytes < 1024) return "$bytes B"
             val kb = bytes / 1024.0
-            if (kb < 1024) return String.format(java.util.Locale.US, "%.1f KB", kb)
+            if (kb < 1024) return String.format(Locale.US, "%.1f KB", kb)
             val mb = kb / 1024.0
-            if (mb < 1024) return String.format(java.util.Locale.US, "%.1f MB", mb)
-            return String.format(java.util.Locale.US, "%.2f GB", mb / 1024.0)
+            if (mb < 1024) return String.format(Locale.US, "%.1f MB", mb)
+            return String.format(Locale.US, "%.2f GB", mb / 1024.0)
         }
     }
 }

@@ -2,10 +2,14 @@ package com.example.adblock
 
 import android.content.Context
 import android.content.SharedPreferences
-import android.net.Uri
 import android.webkit.WebResourceResponse
 import com.example.BuildConfig
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import java.io.BufferedReader
 import java.io.ByteArrayInputStream
@@ -35,6 +39,13 @@ data class ListUpdateResult(
     val details: List<String>
 )
 
+internal data class GlobUrlRule(
+    val raw: String,
+    val parts: List<String>,
+    val anchor: String,
+    val thirdPartyOnly: Boolean
+)
+
 class HeliumBlockEngine(private val context: Context) {
 
     private val prefs: SharedPreferences =
@@ -45,8 +56,12 @@ class HeliumBlockEngine(private val context: Context) {
     }
 
     @Volatile private var blockedDomains: Set<String> = emptySet()
+    @Volatile private var thirdPartyBlockedDomains: Set<String> = emptySet()
     @Volatile private var exceptionDomains: Set<String> = emptySet()
+    @Volatile private var thirdPartyExceptionDomains: Set<String> = emptySet()
     @Volatile private var urlSubstrings: List<String> = emptyList()
+    @Volatile private var thirdPartySubstrings: List<String> = emptyList()
+    @Volatile private var urlGlobs: List<GlobUrlRule> = emptyList()
     @Volatile private var cosmeticSelectors: List<String> = emptyList()
     private val disabledSites: MutableSet<String> = ConcurrentHashMap.newKeySet()
 
@@ -68,10 +83,71 @@ class HeliumBlockEngine(private val context: Context) {
     init {
         val savedDisabled = prefs.getStringSet(KEY_DISABLED_SITES, emptySet()) ?: emptySet()
         savedDisabled.forEach { disabledSites.add(normalizeHost(it)) }
+        // Load compact offline baseline immediately so cold-start page loads are never unprotected
+        loadOfflineBaselineOnly()
+    }
+
+    private fun loadOfflineBaselineOnly() {
+        val newBlocked = HashSet<String>(1024)
+        val newThirdPartyBlocked = HashSet<String>(128)
+        val newExceptions = HashSet<String>()
+        val newThirdPartyExceptions = HashSet<String>()
+        val newSubstrings = LinkedHashSet<String>(128)
+        val newThirdPartySubstrings = LinkedHashSet<String>(32)
+        val newGlobs = ArrayList<GlobUrlRule>(32)
+        val newCosmetics = LinkedHashSet<String>()
+
+        loadAssetSafely(
+            "filters/dan_pollock.txt", FilterFormat.HOSTS,
+            newBlocked, newThirdPartyBlocked, newExceptions, newThirdPartyExceptions,
+            newSubstrings, newThirdPartySubstrings, newGlobs, newCosmetics
+        )
+        loadAssetSafely(
+            "filters/ublock_core.txt", FilterFormat.UBLOCK,
+            newBlocked, newThirdPartyBlocked, newExceptions, newThirdPartyExceptions,
+            newSubstrings, newThirdPartySubstrings, newGlobs, newCosmetics
+        )
+        loadAssetSafely(
+            "filters/lan_block.txt", FilterFormat.UBLOCK,
+            newBlocked, newThirdPartyBlocked, newExceptions, newThirdPartyExceptions,
+            newSubstrings, newThirdPartySubstrings, newGlobs, newCosmetics
+        )
+        newCosmetics.addAll(DEFAULT_COSMETIC_SELECTORS)
+
+        blockedDomains = Collections.unmodifiableSet(newBlocked)
+        thirdPartyBlockedDomains = Collections.unmodifiableSet(newThirdPartyBlocked)
+        exceptionDomains = Collections.unmodifiableSet(newExceptions)
+        thirdPartyExceptionDomains = Collections.unmodifiableSet(newThirdPartyExceptions)
+        urlSubstrings = Collections.unmodifiableList(newSubstrings.toList())
+        thirdPartySubstrings = Collections.unmodifiableList(newThirdPartySubstrings.toList())
+        urlGlobs = Collections.unmodifiableList(newGlobs)
+        cosmeticSelectors = Collections.unmodifiableList(newCosmetics.toList())
     }
 
     private fun normalizeHost(host: String): String =
-        host.trim().lowercase(Locale.ROOT).trimStart('.').removePrefix("www.")
+        host.trim().lowercase(Locale.ROOT).trimStart('.').trimEnd('.').removePrefix("www.")
+
+    fun getDisabledSitesSnapshot(): Set<String> = disabledSites.toSet()
+
+    fun getEssentialAuthHosts(): Set<String> = ESSENTIAL_AUTH_DOMAINS
+
+    fun hasDownloadedLists(): Boolean {
+        return FilterListCatalog.ALL_SOURCES.any { source ->
+            isListEnabled(source.id) && File(filtersDir, source.fileName).let { it.exists() && it.length() > 0 }
+        }
+    }
+
+    fun hasMissingEnabledLists(): Boolean {
+        return FilterListCatalog.ALL_SOURCES.any { source ->
+            isListEnabled(source.id) && !File(filtersDir, source.fileName).let { it.exists() && it.length() > 0 }
+        }
+    }
+
+    fun shouldAutoUpdateLists(lastAutoUpdateMs: Long, nowMs: Long = System.currentTimeMillis()): Boolean {
+        if (!globalEnabled) return false
+        if (!hasDownloadedLists() || hasMissingEnabledLists()) return true
+        return (nowMs - lastAutoUpdateMs) >= AUTO_UPDATE_INTERVAL_MS
+    }
 
     suspend fun ensureInitialized() = withContext(Dispatchers.IO) {
         if (isLoaded.compareAndSet(false, true)) {
@@ -84,36 +160,60 @@ class HeliumBlockEngine(private val context: Context) {
     }
 
     private fun reloadAllRulesInternal() {
-        val newBlocked = HashSet<String>(4096)
+        val newBlocked = HashSet<String>(8192)
+        val newThirdPartyBlocked = HashSet<String>(2048)
         val newExceptions = HashSet<String>()
-        val newSubstrings = ArrayList<String>(128)
+        val newThirdPartyExceptions = HashSet<String>()
+        val newSubstrings = LinkedHashSet<String>(256)
+        val newThirdPartySubstrings = LinkedHashSet<String>(128)
+        val newGlobs = ArrayList<GlobUrlRule>(128)
         val newCosmetics = LinkedHashSet<String>()
 
-        // Always load compact bundled offline baselines first
-        loadAssetSafely("filters/dan_pollock.txt", FilterFormat.HOSTS, newBlocked, newExceptions, newSubstrings, newCosmetics)
-        loadAssetSafely("filters/ublock_core.txt", FilterFormat.UBLOCK, newBlocked, newExceptions, newSubstrings, newCosmetics)
-        loadAssetSafely("filters/lan_block.txt", FilterFormat.UBLOCK, newBlocked, newExceptions, newSubstrings, newCosmetics)
+        // Compact curated offline baselines always load first
+        loadAssetSafely(
+            "filters/dan_pollock.txt", FilterFormat.HOSTS,
+            newBlocked, newThirdPartyBlocked, newExceptions, newThirdPartyExceptions,
+            newSubstrings, newThirdPartySubstrings, newGlobs, newCosmetics
+        )
+        loadAssetSafely(
+            "filters/ublock_core.txt", FilterFormat.UBLOCK,
+            newBlocked, newThirdPartyBlocked, newExceptions, newThirdPartyExceptions,
+            newSubstrings, newThirdPartySubstrings, newGlobs, newCosmetics
+        )
+        loadAssetSafely(
+            "filters/lan_block.txt", FilterFormat.UBLOCK,
+            newBlocked, newThirdPartyBlocked, newExceptions, newThirdPartyExceptions,
+            newSubstrings, newThirdPartySubstrings, newGlobs, newCosmetics
+        )
 
-        // Overlay any downloaded lists that are enabled
+        // Overlay all enabled remote filter lists stored on disk
         for (source in FilterListCatalog.ALL_SOURCES) {
             if (!isListEnabled(source.id)) continue
             val localFile = File(filtersDir, source.fileName)
             if (localFile.exists() && localFile.length() > 0) {
                 runCatching {
                     localFile.inputStream().use { stream ->
-                        parseStream(stream, source.format, newBlocked, newExceptions, newSubstrings, newCosmetics)
+                        parseStream(
+                            stream, source.format,
+                            newBlocked, newThirdPartyBlocked, newExceptions, newThirdPartyExceptions,
+                            newSubstrings, newThirdPartySubstrings, newGlobs, newCosmetics
+                        )
                     }
                 }
             }
         }
 
-        // Default essential cosmetic selectors
+        // Keep essential cosmetic bait selectors
         newCosmetics.addAll(DEFAULT_COSMETIC_SELECTORS)
 
-        // Atomic reference swaps so WebView's IO thread never reads a partially cleared collection
+        // Atomic reference swaps for lock-free IO-thread interception
         blockedDomains = Collections.unmodifiableSet(newBlocked)
+        thirdPartyBlockedDomains = Collections.unmodifiableSet(newThirdPartyBlocked)
         exceptionDomains = Collections.unmodifiableSet(newExceptions)
-        urlSubstrings = Collections.unmodifiableList(newSubstrings.distinct())
+        thirdPartyExceptionDomains = Collections.unmodifiableSet(newThirdPartyExceptions)
+        urlSubstrings = Collections.unmodifiableList(newSubstrings.toList())
+        thirdPartySubstrings = Collections.unmodifiableList(newThirdPartySubstrings.toList())
+        urlGlobs = Collections.unmodifiableList(newGlobs.distinctBy { it.raw + if (it.thirdPartyOnly) "#3p" else "" })
         cosmeticSelectors = Collections.unmodifiableList(newCosmetics.toList())
     }
 
@@ -121,13 +221,20 @@ class HeliumBlockEngine(private val context: Context) {
         assetPath: String,
         format: FilterFormat,
         domains: MutableSet<String>,
+        thirdPartyDomains: MutableSet<String>,
         exceptions: MutableSet<String>,
-        substrings: MutableList<String>,
+        thirdPartyExceptions: MutableSet<String>,
+        substrings: MutableSet<String>,
+        thirdPartySubstrings: MutableSet<String>,
+        globs: MutableList<GlobUrlRule>,
         cosmetics: MutableSet<String>
     ) {
         runCatching {
             context.assets.open(assetPath).use { stream ->
-                parseStream(stream, format, domains, exceptions, substrings, cosmetics)
+                parseStream(
+                    stream, format, domains, thirdPartyDomains, exceptions, thirdPartyExceptions,
+                    substrings, thirdPartySubstrings, globs, cosmetics
+                )
             }
         }
     }
@@ -136,12 +243,16 @@ class HeliumBlockEngine(private val context: Context) {
         inputStream: InputStream,
         format: FilterFormat,
         domains: MutableSet<String>,
+        thirdPartyDomains: MutableSet<String> = HashSet(),
         exceptions: MutableSet<String>,
-        substrings: MutableList<String>,
+        thirdPartyExceptions: MutableSet<String> = HashSet(),
+        substrings: MutableSet<String>,
+        thirdPartySubstrings: MutableSet<String> = HashSet(),
+        globs: MutableList<GlobUrlRule> = ArrayList(),
         cosmetics: MutableSet<String>
     ): Int {
         var parsedCount = 0
-        BufferedReader(InputStreamReader(inputStream, Charsets.UTF_8), 16 * 1024).use { reader ->
+        BufferedReader(InputStreamReader(inputStream, Charsets.UTF_8), 24 * 1024).use { reader ->
             var line: String?
             while (reader.readLine().also { line = it } != null) {
                 val raw = line!!.trim()
@@ -161,13 +272,19 @@ class HeliumBlockEngine(private val context: Context) {
                     }
                     FilterFormat.DOMAINS -> {
                         val clean = raw.substringBefore('#').trim().lowercase(Locale.ROOT)
+                            .removePrefix("*.")
+                            .removePrefix(".")
                         if (isValidDomain(clean)) {
                             domains.add(clean)
                             parsedCount++
                         }
                     }
                     FilterFormat.UBLOCK -> {
-                        if (parseUblockLine(raw, domains, exceptions, substrings, cosmetics)) {
+                        if (parseUblockLine(
+                                raw, domains, thirdPartyDomains, exceptions, thirdPartyExceptions,
+                                substrings, thirdPartySubstrings, globs, cosmetics
+                            )
+                        ) {
                             parsedCount++
                         }
                     }
@@ -186,7 +303,7 @@ class HeliumBlockEngine(private val context: Context) {
                 parts[1]
             parts.size == 1 -> parts[0]
             else -> return null
-        }.lowercase(Locale.ROOT)
+        }.lowercase(Locale.ROOT).removePrefix("*.")
 
         if (candidate in IGNORED_HOSTS || !isValidDomain(candidate)) return null
         return candidate
@@ -195,16 +312,22 @@ class HeliumBlockEngine(private val context: Context) {
     internal fun parseUblockLine(
         raw: String,
         domains: MutableSet<String>,
+        thirdPartyDomains: MutableSet<String> = HashSet(),
         exceptions: MutableSet<String>,
-        substrings: MutableList<String>,
+        thirdPartyExceptions: MutableSet<String> = HashSet(),
+        substrings: MutableSet<String>,
+        thirdPartySubstrings: MutableSet<String> = HashSet(),
+        globs: MutableList<GlobUrlRule> = ArrayList(),
         cosmetics: MutableSet<String>
     ): Boolean {
         // Skip scriptlets, extended CSS, or HTML filtering rules that WebView doesn't natively evaluate
-        if (raw.contains("#@#") || raw.contains("##+js") || raw.contains("#?#") || raw.contains("$$")) {
+        if (raw.contains("#@#") || raw.contains("##+js") || raw.contains("#?#") ||
+            raw.contains("$$") || raw.contains("#\$#")
+        ) {
             return false
         }
 
-        // Pure cosmetic rule: ##.selector or ###id
+        // Pure generic cosmetic rule: ##.selector or ###id
         if (raw.startsWith("##")) {
             val selector = raw.substring(2).trim()
             if (selector.isNotEmpty() && selector.length <= 120 && !selector.contains(":has(")) {
@@ -215,50 +338,125 @@ class HeliumBlockEngine(private val context: Context) {
             }
             return false
         }
-        // Domain-specific cosmetic (skip for safety to avoid false positives, or ignore)
+        // Skip domain-scoped cosmetic rules in global stylesheet
         if (raw.contains("##")) return false
 
+        // Parse filter options after '$'
+        val isException = raw.startsWith("@@")
+        val ruleNoPrefix = if (isException) raw.substring(2) else raw
+        val dollarIdx = ruleNoPrefix.lastIndexOf('$')
+        var pattern = if (dollarIdx != -1) ruleNoPrefix.substring(0, dollarIdx) else ruleNoPrefix
+        val optionsRaw = if (dollarIdx != -1) ruleNoPrefix.substring(dollarIdx + 1).lowercase(Locale.ROOT) else ""
+
+        var thirdPartyOnly = false
+        if (optionsRaw.isNotEmpty()) {
+            // Skip regex modifier or header/redirect/CSP/popup-only options that can't be applied safely globally
+            val opts = optionsRaw.split(',')
+            for (opt in opts) {
+                val o = opt.trim()
+                when {
+                    o == "third-party" || o == "3p" -> thirdPartyOnly = true
+                    o == "first-party" || o == "1p" || o == "~third-party" || o == "~3p" -> return false
+                    o.startsWith("domain=") -> return false // domain-scoped rules shouldn't apply globally
+                    o.startsWith("redirect=") || o.startsWith("redirect-rule=") -> return false
+                    o.startsWith("removeparam=") || o.startsWith("csp=") -> return false
+                    o == "badfilter" || o == "document" || o == "doc" || o == "popup" || o == "popunder" -> return false
+                    o == "elemhide" || o == "generichide" || o == "specifichide" -> return false
+                    o == "empty" || o == "mp4" || o == "important" || o == "match-case" ||
+                        o == "script" || o == "js" || o == "image" || o == "img" ||
+                        o == "xmlhttprequest" || o == "xhr" || o == "fetch" ||
+                        o == "subdocument" || o == "frame" || o == "stylesheet" || o == "css" ||
+                        o == "media" || o == "beacon" || o == "ping" || o == "other" ||
+                        o == "font" || o == "websocket" || o == "object" || o == "object-subrequest" -> {
+                        // Supported or safe resource-level filter
+                    }
+                    o.startsWith("~") -> {
+                        // Negated type like ~image or ~script: allow parsing conservatively only for exceptions
+                        if (!isException) return false
+                    }
+                    else -> {
+                        // Unknown option — skip rather than risk false positives
+                        return false
+                    }
+                }
+            }
+        }
+
+        // Ignore regex rules /.../
+        if (pattern.startsWith("/") && pattern.endsWith("/") && pattern.length > 2) return false
+
         // Exception rule: @@||example.com^
-        if (raw.startsWith("@@||")) {
-            val domain = extractAdblockDomain(raw.removePrefix("@@||"))
-            if (domain != null) {
-                exceptions.add(domain)
-                return true
+        if (isException) {
+            if (pattern.startsWith("||")) {
+                val domain = extractAdblockDomain(pattern.removePrefix("||"))
+                if (domain != null) {
+                    if (thirdPartyOnly) thirdPartyExceptions.add(domain) else exceptions.add(domain)
+                    return true
+                }
             }
             return false
         }
 
-        // Network domain rule: ||example.com^ or ||example.com^$third-party,script
-        if (raw.startsWith("||")) {
-            val body = raw.removePrefix("||")
-            // Skip path-specific ||domain.com/path rules from domain-level block unless no path
-            val cleanBeforeDollar = body.substringBefore('$')
-            val caretIdx = cleanBeforeDollar.indexOf('^')
-            val slashIdx = cleanBeforeDollar.indexOf('/')
+        // Network domain rule: ||example.com^ or ||example.com/path
+        if (pattern.startsWith("||")) {
+            val body = pattern.removePrefix("||")
+            val caretIdx = body.indexOf('^')
+            val slashIdx = body.indexOf('/')
             if (slashIdx == -1 || (caretIdx != -1 && caretIdx < slashIdx)) {
                 val domain = extractAdblockDomain(body)
                 if (domain != null) {
-                    domains.add(domain)
+                    if (thirdPartyOnly) thirdPartyDomains.add(domain) else domains.add(domain)
                     return true
                 }
-            } else if (cleanBeforeDollar.length in 6..80 && !cleanBeforeDollar.contains('*')) {
-                if (substrings.size < MAX_SUBSTRINGS) {
-                    substrings.add(cleanBeforeDollar.lowercase(Locale.ROOT))
-                }
+                return false
+            }
+            val cleaned = body.trimEnd('^').lowercase(Locale.ROOT)
+            return addUrlPattern(cleaned, thirdPartyOnly, substrings, thirdPartySubstrings, globs)
+        }
+
+        // Scheme-anchored rule: |https://example.com/...
+        if (pattern.startsWith("|http://") || pattern.startsWith("|https://")) {
+            val stripped = pattern.removePrefix("|").removePrefix("https://").removePrefix("http://")
+                .trimEnd('^').lowercase(Locale.ROOT)
+            return addUrlPattern(stripped, thirdPartyOnly, substrings, thirdPartySubstrings, globs)
+        }
+
+        // Generic path/substring or glob rules: only clean path rules or long specific dotted patterns
+        pattern = pattern.trimEnd('^').lowercase(Locale.ROOT)
+        val isSafePath = pattern.startsWith("/") && !pattern.startsWith("//") && pattern.length in 6..120
+        val isSafeDotted = pattern.startsWith(".") && pattern.length in 8..100 &&
+            !pattern.startsWith(".com/") && !pattern.startsWith(".net/") && !pattern.startsWith(".org/")
+        if ((isSafePath || isSafeDotted) && !pattern.startsWith(" ")) {
+            return addUrlPattern(pattern, thirdPartyOnly, substrings, thirdPartySubstrings, globs)
+        }
+
+        return false
+    }
+
+    private fun addUrlPattern(
+        rawPattern: String,
+        thirdPartyOnly: Boolean,
+        substrings: MutableSet<String>,
+        thirdPartySubstrings: MutableSet<String>,
+        globs: MutableList<GlobUrlRule>
+    ): Boolean {
+        val cleaned = rawPattern.replace("^", "/")
+        if (cleaned.length !in 5..110) return false
+        if (!cleaned.contains('*')) {
+            val target = if (thirdPartyOnly) thirdPartySubstrings else substrings
+            if (target.size < MAX_SUBSTRINGS) {
+                target.add(cleaned)
                 return true
             }
             return false
         }
-
-        // Simple path substring rules like /pagead/ or /analytics.js
-        if (raw.startsWith("/") && !raw.startsWith("//") && !raw.contains('$') && !raw.contains('*') && raw.length in 5..64) {
-            if (substrings.size < MAX_SUBSTRINGS) {
-                substrings.add(raw.lowercase(Locale.ROOT))
-            }
-            return true
-        }
-
-        return false
+        if (globs.size >= MAX_GLOB_RULES) return false
+        val parts = cleaned.split('*').filter { it.length >= 3 }
+        if (parts.isEmpty()) return false
+        val anchor = parts.maxByOrNull { it.length } ?: return false
+        if (anchor.length < 4) return false
+        globs.add(GlobUrlRule(cleaned, parts, anchor, thirdPartyOnly))
+        return true
     }
 
     private fun extractAdblockDomain(input: String): String? {
@@ -280,7 +478,12 @@ class HeliumBlockEngine(private val context: Context) {
         return true
     }
 
-    fun shouldBlock(requestUrl: String, pageUrl: String?, isMainFrame: Boolean): BlockDecision {
+    fun shouldBlock(
+        requestUrl: String,
+        pageUrl: String?,
+        isMainFrame: Boolean,
+        refererUrl: String? = null
+    ): BlockDecision {
         if (!globalEnabled) return BlockDecision(false)
 
         val lowerUrl = requestUrl.lowercase(Locale.ROOT)
@@ -288,18 +491,26 @@ class HeliumBlockEngine(private val context: Context) {
             return BlockDecision(false)
         }
 
-        val pageHost = pageUrl?.let { LanGuard.extractHost(it) }
-        val reqHost = LanGuard.extractHost(requestUrl) ?: return BlockDecision(false)
+        // Fall back to HTTP Referer if tab.url hasn't been updated on the UI thread yet
+        val effectivePageUrl = when {
+            !pageUrl.isNullOrBlank() &&
+                !pageUrl.startsWith("helium:", ignoreCase = true) &&
+                !pageUrl.startsWith("about:", ignoreCase = true) -> pageUrl
+            !refererUrl.isNullOrBlank() -> refererUrl
+            else -> pageUrl
+        }
 
-        // Check site allowlist against the target host on main-frame navigations, or current page host for subresources
+        val pageHost = effectivePageUrl?.let { LanGuard.extractHost(it)?.trimEnd('.') }
+        val reqHost = LanGuard.extractHost(requestUrl)?.trimEnd('.') ?: return BlockDecision(false)
+
         val shieldCheckHost = if (isMainFrame) reqHost else (pageHost ?: reqHost)
         if (isSiteDisabled(shieldCheckHost)) {
             return BlockDecision(false)
         }
 
-        // 1. Block Outsider Intrusion onto LAN (always checks originating pageUrl)
+        // 1. Block Outsider Intrusion onto LAN
         if (lanProtectionEnabled && !(pageHost != null && isSiteDisabled(pageHost)) &&
-            LanGuard.isOutsiderLanIntrusion(pageUrl, requestUrl)
+            LanGuard.isOutsiderLanIntrusion(effectivePageUrl, requestUrl)
         ) {
             recordBlock()
             return BlockDecision(
@@ -309,22 +520,37 @@ class HeliumBlockEngine(private val context: Context) {
             )
         }
 
-        // Never block essential OAuth, identity, or CAPTCHA domains (prevents broken logins & Turnstile)
+        // Never block essential OAuth, identity, or CAPTCHA domains
         if (matchesDomainHierarchy(reqHost, ESSENTIAL_AUTH_DOMAINS)) {
             return BlockDecision(false)
         }
 
-        // Check exception whitelist
-        if (matchesDomainHierarchy(reqHost, exceptionDomains)) {
+        // Protect YouTube video streams, thumbnails, avatars, and player APIs from false positives
+        // in downloaded lists — ONLY block explicit verified YouTube ad endpoints.
+        if (isYoutubeProtectedHost(reqHost)) {
+            if (!isMainFrame && isYoutubeAdRequest(lowerUrl, reqHost)) {
+                recordBlock()
+                return BlockDecision(
+                    blocked = true,
+                    reason = "YouTube Ad",
+                    matchedRule = reqHost
+                )
+            }
             return BlockDecision(false)
         }
 
-        // Allow first-party main frame unless it's explicitly badware? Still block known ad/tracker subresources
-        // and block main-frame navigation only if domain is in blockedDomains? Wait: if user clicks a direct link
-        // or loads subresources, blocking subresources + ad domains is standard; let's avoid blocking main frame
-        // if pageHost == reqHost for normal browsing unless it's a subresource.
+        val isThirdParty = pageHost == null || registrableDomain(reqHost) != registrableDomain(pageHost)
+
+        // Exception whitelists
+        if (matchesDomainHierarchy(reqHost, exceptionDomains)) {
+            return BlockDecision(false)
+        }
+        if (isThirdParty && matchesDomainHierarchy(reqHost, thirdPartyExceptionDomains)) {
+            return BlockDecision(false)
+        }
+
         if (!isMainFrame || pageHost == null || pageHost != reqHost) {
-            // 2. Domain & parent-domain lookup in O(labels)
+            // 2. O(labels) domain & parent-domain lookup (always-block)
             val matchedDomain = findMatchedDomain(reqHost, blockedDomains)
             if (matchedDomain != null) {
                 recordBlock()
@@ -335,7 +561,20 @@ class HeliumBlockEngine(private val context: Context) {
                 )
             }
 
-            // 3. YouTube-specific ad & telemetry endpoints
+            // 2b. Third-party-only domain lookup ($third-party / $3p)
+            if (isThirdParty) {
+                val matched3p = findMatchedDomain(reqHost, thirdPartyBlockedDomains)
+                if (matched3p != null) {
+                    recordBlock()
+                    return BlockDecision(
+                        blocked = true,
+                        reason = "3rd-Party Tracker",
+                        matchedRule = matched3p
+                    )
+                }
+            }
+
+            // 3. YouTube-specific ad & telemetry endpoints (e.g. doubleclick/googlesyndication)
             if (!isMainFrame && isYoutubeAdRequest(lowerUrl, reqHost)) {
                 recordBlock()
                 return BlockDecision(
@@ -345,8 +584,7 @@ class HeliumBlockEngine(private val context: Context) {
                 )
             }
 
-            // 4. URL path/substring filters (uBlock core) — match path-only rules against URL before '?'
-            // to prevent false positives on benign query parameters.
+            // 4. URL path/substring & glob filters (subresources)
             if (!isMainFrame) {
                 val urlNoQuery = lowerUrl.substringBefore('?')
                 for (sub in urlSubstrings) {
@@ -360,16 +598,63 @@ class HeliumBlockEngine(private val context: Context) {
                         )
                     }
                 }
+                if (isThirdParty) {
+                    for (sub in thirdPartySubstrings) {
+                        val target = if (sub.contains('?')) lowerUrl else urlNoQuery
+                        if (target.contains(sub)) {
+                            recordBlock()
+                            return BlockDecision(
+                                blocked = true,
+                                reason = "3rd-Party Filter",
+                                matchedRule = sub
+                            )
+                        }
+                    }
+                }
+                for (glob in urlGlobs) {
+                    if (glob.thirdPartyOnly && !isThirdParty) continue
+                    if (lowerUrl.contains(glob.anchor) && matchesGlobParts(lowerUrl, glob.parts)) {
+                        recordBlock()
+                        return BlockDecision(
+                            blocked = true,
+                            reason = "Pattern Filter",
+                            matchedRule = glob.raw
+                        )
+                    }
+                }
             }
         }
 
         return BlockDecision(false)
     }
 
+    private fun matchesGlobParts(url: String, parts: List<String>): Boolean {
+        var idx = 0
+        for (part in parts) {
+            val found = url.indexOf(part, idx)
+            if (found == -1) return false
+            idx = found + part.length
+        }
+        return true
+    }
+
+    internal fun registrableDomain(rawHost: String): String {
+        val host = rawHost.lowercase(Locale.ROOT).trimEnd('.')
+        val labels = host.split('.')
+        if (labels.size <= 2) return host
+        val lastTwo = "${labels[labels.size - 2]}.${labels[labels.size - 1]}"
+        return if (lastTwo in MULTI_PART_TLDS && labels.size >= 3) {
+            "${labels[labels.size - 3]}.$lastTwo"
+        } else {
+            lastTwo
+        }
+    }
+
     private fun isYoutubeAdRequest(lowerUrl: String, reqHost: String): Boolean {
         if (reqHost == "ad.youtube.com" || reqHost == "ads.youtube.com" ||
             reqHost == "static.doubleclick.net" || reqHost == "s0.2mdn.net" ||
             reqHost == "googleads.g.doubleclick.net" || reqHost == "pubads.g.doubleclick.net" ||
+            reqHost == "securepubads.g.doubleclick.net" ||
             reqHost == "ad.doubleclick.net" || reqHost == "adservice.google.com" ||
             reqHost == "tpc.googlesyndication.com" || reqHost == "pagead2.googlesyndication.com"
         ) {
@@ -384,17 +669,167 @@ class HeliumBlockEngine(private val context: Context) {
                 lowerUrl.contains("/youtubei/v1/player/ad_break") ||
                 (lowerUrl.contains("/error_204?") && lowerUrl.contains("ad_"))
         }
-        // Do NOT block googlevideo.com/videoplayback URLs — parameters like &oad= or &ctier=l
-        // can appear on real video streams and blocking them causes black screens.
-        // Ads are prevented cleanly via Brave/uBlock-style JSON pruning before playback starts.
         return false
     }
 
     fun isYoutubeHost(host: String?): Boolean {
         if (host.isNullOrBlank()) return false
-        val h = host.lowercase(Locale.ROOT)
+        val h = host.lowercase(Locale.ROOT).trimEnd('.')
         return h == "youtube.com" || h.endsWith(".youtube.com") ||
             h == "youtu.be" || h.endsWith(".youtube-nocookie.com")
+    }
+
+    private fun isYoutubeProtectedHost(host: String): Boolean {
+        val h = host.lowercase(Locale.ROOT).trimEnd('.')
+        return h == "youtube.com" || h.endsWith(".youtube.com") ||
+            h == "youtu.be" || h.endsWith(".youtube-nocookie.com") ||
+            h == "googlevideo.com" || h.endsWith(".googlevideo.com") ||
+            h == "ytimg.com" || h.endsWith(".ytimg.com") ||
+            h == "ggpht.com" || h.endsWith(".ggpht.com")
+    }
+
+    /**
+     * Lightweight uBlock-style surrogate stubs for common ad/analytics globals plus
+     * real network-error cancellation (like net::ERR_BLOCKED_BY_CLIENT) for fetch,
+     * XMLHttpRequest, and sendBeacon backed by HeliumBlockBridge.
+     *
+     * Skips fetch/XHR interception on YouTube and OAuth/CAPTCHA origins for zero breakage.
+     */
+    fun buildAdTrackerStubScript(disabledHosts: Set<String> = getDisabledSitesSnapshot()): String {
+        val disabledJson = disabledHosts.mapNotNull { raw ->
+            val clean = raw.trim().lowercase(Locale.ROOT).removePrefix("www.")
+            if (clean.isEmpty() || !clean.all { it in 'a'..'z' || it in '0'..'9' || it == '.' || it == '-' }) {
+                null
+            } else {
+                "'$clean'"
+            }
+        }.joinToString(",")
+        val authJson = ESSENTIAL_AUTH_DOMAINS.joinToString(",") { "'$it'" }
+        return """
+            (function(){
+              'use strict';
+              try {
+                if (window.__heliumStubsInstalled) return;
+                window.__heliumStubsInstalled = true;
+                var h = (location.hostname || '').toLowerCase().replace(/^www\./, '');
+                var d = [$disabledJson];
+                for (var i = 0; i < d.length; i++) {
+                  if (h === d[i] || h.endsWith('.' + d[i])) return;
+                }
+                var noop = function() {};
+                if (typeof window.adsbygoogle === 'undefined') {
+                  window.adsbygoogle = [];
+                  window.adsbygoogle.push = function() { return 0; };
+                  window.adsbygoogle.loaded = true;
+                }
+                if (typeof window.ga === 'undefined') {
+                  var ga = function() { (ga.q = ga.q || []).push(arguments); };
+                  ga.q = []; ga.l = Date.now();
+                  ga.getAll = function() { return []; };
+                  ga.getByName = function() { return { get: noop, set: noop, send: noop }; };
+                  window.ga = ga;
+                }
+                if (typeof window.gtag === 'undefined') { window.gtag = noop; }
+                if (typeof window.fbq === 'undefined') {
+                  var fbq = function() {}; fbq.push = noop; fbq.loaded = true; fbq.queue = [];
+                  window.fbq = fbq;
+                  window._fbq = fbq;
+                }
+                if (typeof window.hj === 'undefined') { window.hj = noop; }
+                if (typeof window.clarity === 'undefined') { window.clarity = noop; }
+                if (typeof window.ttq === 'undefined') { window.ttq = { load: noop, page: noop, track: noop, identify: noop }; }
+                if (typeof window.pintrk === 'undefined') { window.pintrk = noop; }
+                if (typeof window.snaptr === 'undefined') { window.snaptr = noop; }
+                if (typeof window.uetq === 'undefined') { window.uetq = []; window.uetq.push = noop; }
+
+                // Skip JS fetch/XHR blocking on YouTube & OAuth/CAPTCHA origins (handled safely natively)
+                var isProtectedSite = (
+                  h === 'youtube.com' || h.endsWith('.youtube.com') ||
+                  h === 'youtu.be' || h.endsWith('.youtube-nocookie.com')
+                );
+                if (!isProtectedSite) {
+                  var authList = [$authJson];
+                  for (var a = 0; a < authList.length; a++) {
+                    if (h === authList[a] || h.endsWith('.' + authList[a])) {
+                      isProtectedSite = true;
+                      break;
+                    }
+                  }
+                }
+
+                var resolveReqUrl = function(raw) {
+                  try {
+                    if (!raw) return '';
+                    if (typeof raw === 'string') return new URL(raw, location.href).href;
+                    if (typeof URL !== 'undefined' && raw instanceof URL) return raw.href;
+                    if (typeof raw === 'object' && raw.url) return new URL(String(raw.url), location.href).href;
+                  } catch(e) {}
+                  return '';
+                };
+
+                var isBlockedByHelium = function(rawUrl) {
+                  try {
+                    var bridge = window.$BLOCK_JS_INTERFACE;
+                    if (!bridge || typeof bridge.shouldBlockUrl !== 'function') return false;
+                    var resolved = resolveReqUrl(rawUrl);
+                    if (!resolved) return false;
+                    if (resolved.indexOf('http://') !== 0 && resolved.indexOf('https://') !== 0) return false;
+                    return Boolean(bridge.shouldBlockUrl(resolved, location.href));
+                  } catch(e) {
+                    return false;
+                  }
+                };
+
+                if (!isProtectedSite && typeof window.fetch === 'function') {
+                  var origFetch = window.fetch;
+                  window.fetch = function(input, init) {
+                    if (isBlockedByHelium(input)) {
+                      return Promise.reject(new TypeError('Failed to fetch'));
+                    }
+                    return origFetch.apply(this, arguments);
+                  };
+                }
+
+                if (!isProtectedSite && typeof XMLHttpRequest !== 'undefined') {
+                  var origOpen = XMLHttpRequest.prototype.open;
+                  var origSend = XMLHttpRequest.prototype.send;
+                  XMLHttpRequest.prototype.open = function(method, url) {
+                    try { this.__heliumBlockedUrl = isBlockedByHelium(url); } catch(e) { this.__heliumBlockedUrl = false; }
+                    return origOpen.apply(this, arguments);
+                  };
+                  XMLHttpRequest.prototype.send = function() {
+                    if (this.__heliumBlockedUrl) {
+                      var self = this;
+                      setTimeout(function() {
+                        try {
+                          Object.defineProperty(self, 'readyState', { value: 4, configurable: true });
+                          Object.defineProperty(self, 'status', { value: 0, configurable: true });
+                          Object.defineProperty(self, 'responseText', { value: '', configurable: true });
+                        } catch(e) {}
+                        try {
+                          if (typeof self.onreadystatechange === 'function') self.onreadystatechange();
+                        } catch(e) {}
+                        try {
+                          self.dispatchEvent(new Event('error'));
+                          self.dispatchEvent(new Event('loadend'));
+                        } catch(e) {}
+                      }, 0);
+                      return;
+                    }
+                    return origSend.apply(this, arguments);
+                  };
+                }
+
+                if (navigator && typeof navigator.sendBeacon === 'function') {
+                  var origBeacon = navigator.sendBeacon.bind(navigator);
+                  navigator.sendBeacon = function(url, data) {
+                    if (isBlockedByHelium(url)) return false;
+                    return origBeacon(url, data);
+                  };
+                }
+              } catch(e) {}
+            })();
+        """.trimIndent()
     }
 
     fun buildYoutubeAdblockScript(pageHost: String?): String? {
@@ -445,7 +880,6 @@ class HeliumBlockEngine(private val context: Context) {
                   document.addEventListener('DOMContentLoaded', injectCss, { once: true });
                 }
 
-                // Ad renderer keys to strip from feed/list arrays
                 var AD_RENDERER_KEYS = [
                   'adSlotRenderer',
                   'promotedSparklesWebRenderer',
@@ -472,7 +906,6 @@ class HeliumBlockEngine(private val context: Context) {
                   return false;
                 };
 
-                // Deep Brave/uBO-style JSON pruner (max depth 10, cycle-safe)
                 var pruneAds = function(obj, depth, seen) {
                   if (!obj || typeof obj !== 'object') return false;
                   depth = depth || 0;
@@ -535,24 +968,13 @@ class HeliumBlockEngine(private val context: Context) {
                     changed = true;
                   }
 
-                  // Recurse only into known player/content containers for speed
                   var childKeys = [
-                    'playerResponse',
-                    'raw_player_response',
-                    'args',
-                    'contents',
-                    'twoColumnWatchNextResults',
-                    'singleColumnWatchNextResults',
-                    'results',
-                    'sectionListRenderer',
-                    'itemSectionRenderer',
-                    'richGridRenderer',
-                    'onResponseReceivedEndpoints',
-                    'onResponseReceivedActions',
-                    'appendContinuationItemsAction',
-                    'engagementPanels',
-                    'entries',
-                    'reelWatchEndpoint'
+                    'playerResponse', 'raw_player_response', 'args', 'contents',
+                    'twoColumnWatchNextResults', 'singleColumnWatchNextResults',
+                    'results', 'sectionListRenderer', 'itemSectionRenderer',
+                    'richGridRenderer', 'onResponseReceivedEndpoints',
+                    'onResponseReceivedActions', 'appendContinuationItemsAction',
+                    'engagementPanels', 'entries', 'reelWatchEndpoint'
                   ];
                   for (var c = 0; c < childKeys.length; c++) {
                     var key = childKeys[c];
@@ -587,7 +1009,6 @@ class HeliumBlockEngine(private val context: Context) {
                     url.indexOf('/get_midroll_info') !== -1;
                 };
 
-                // 1. Hook JSON.parse so inline SSR & dynamic player configs are pruned immediately
                 if (!window.__heliumYtJsonHooked) {
                   window.__heliumYtJsonHooked = true;
                   var origParse = JSON.parse;
@@ -608,7 +1029,6 @@ class HeliumBlockEngine(private val context: Context) {
                   };
                 }
 
-                // 2. Trap window.ytInitialPlayerResponse & window.ytInitialData assignments
                 if (!window.__heliumYtInitHooked) {
                   window.__heliumYtInitHooked = true;
                   var initialPr = window.ytInitialPlayerResponse;
@@ -640,7 +1060,6 @@ class HeliumBlockEngine(private val context: Context) {
                   } catch(e) {}
                 }
 
-                // 3. Prune Response.prototype.json() safely only for YouTube API URLs
                 if (!window.__heliumYtRespJsonHooked && typeof Response !== 'undefined' && Response.prototype.json) {
                   window.__heliumYtRespJsonHooked = true;
                   var origJson = Response.prototype.json;
@@ -658,7 +1077,6 @@ class HeliumBlockEngine(private val context: Context) {
                   };
                 }
 
-                // 4. Header-safe fetch pruner for SPA navigation
                 if (!window.__heliumYtFetchHooked && typeof window.fetch === 'function') {
                   window.__heliumYtFetchHooked = true;
                   var origFetch = window.fetch;
@@ -698,7 +1116,6 @@ class HeliumBlockEngine(private val context: Context) {
                   };
                 }
 
-                // 5. XMLHttpRequest pruner for mobile YouTube XHR calls
                 if (!window.__heliumYtXhrHooked && typeof XMLHttpRequest !== 'undefined') {
                   window.__heliumYtXhrHooked = true;
                   var origOpen = XMLHttpRequest.prototype.open;
@@ -727,8 +1144,6 @@ class HeliumBlockEngine(private val context: Context) {
                   }
                 }
 
-                // 6. Clean fallback: click skip/close buttons only — NEVER fast-forward (playbackRate=16)
-                // and pause checks when tab is hidden or outside watch/shorts pages to save battery.
                 if (!window.__heliumYtSkipTimer) {
                   window.__heliumYtSkipTimer = setInterval(function() {
                     try {
@@ -778,39 +1193,48 @@ class HeliumBlockEngine(private val context: Context) {
         prefs.edit().putInt(KEY_LIFETIME_BLOCKED, totalBlockedLifetime.get()).apply()
     }
 
-    fun emptyBlockedResponse(requestUrl: String = ""): WebResourceResponse {
-        val lowerPath = requestUrl.substringBefore('?').substringBefore('#').lowercase(Locale.ROOT)
+    fun emptyBlockedResponse(requestUrl: String = "", pageUrl: String? = null): WebResourceResponse {
+        val lowerUrl = requestUrl.lowercase(Locale.ROOT)
+        val lowerPath = lowerUrl.substringBefore('?').substringBefore('#')
+        val isYoutubeCtx = isYoutubeHost(pageUrl?.let { LanGuard.extractHost(it) }) ||
+            lowerUrl.contains("youtube.com/") || lowerUrl.contains("youtube-nocookie.com/")
+        val headers = mapOf(
+            "X-Helium-Blocked" to "1",
+            "X-Content-Type-Options" to "nosniff",
+            "Cache-Control" to "no-store"
+        )
+        // Return clean 200 empty stubs for YouTube ad endpoints so playback never enters an error state
+        if (isYoutubeCtx) {
+            return when {
+                lowerPath.endsWith(".json") || lowerUrl.contains("/youtubei/v1/player/ad_break") -> WebResourceResponse(
+                    "application/json", "utf-8", 200, "OK", headers,
+                    ByteArrayInputStream("{}".toByteArray(Charsets.UTF_8))
+                )
+                lowerPath.endsWith(".js") || lowerPath.endsWith(".mjs") -> WebResourceResponse(
+                    "text/javascript", "utf-8", 200, "OK", headers,
+                    ByteArrayInputStream(ByteArray(0))
+                )
+                else -> WebResourceResponse(
+                    "text/plain", "utf-8", 200, "OK", headers,
+                    ByteArrayInputStream(ByteArray(0))
+                )
+            }
+        }
         return when {
-            lowerPath.endsWith(".js") || lowerPath.endsWith(".mjs") -> WebResourceResponse(
-                "text/javascript",
-                "utf-8",
-                200,
-                "OK",
-                mapOf("X-Helium-Blocked" to "1"),
+            lowerPath.endsWith(".json") -> WebResourceResponse(
+                "application/json", "utf-8", 403, "Blocked", headers,
                 ByteArrayInputStream(ByteArray(0))
             )
             lowerPath.endsWith(".css") -> WebResourceResponse(
-                "text/css",
-                "utf-8",
-                200,
-                "OK",
-                mapOf("X-Helium-Blocked" to "1"),
+                "text/css", "utf-8", 403, "Blocked", headers,
                 ByteArrayInputStream(ByteArray(0))
             )
-            lowerPath.endsWith(".json") -> WebResourceResponse(
-                "application/json",
-                "utf-8",
-                200,
-                "OK",
-                mapOf("X-Helium-Blocked" to "1"),
-                ByteArrayInputStream("{}".toByteArray(Charsets.UTF_8))
+            lowerPath.endsWith(".js") || lowerPath.endsWith(".mjs") -> WebResourceResponse(
+                "text/javascript", "utf-8", 403, "Blocked", headers,
+                ByteArrayInputStream(ByteArray(0))
             )
             else -> WebResourceResponse(
-                "text/plain",
-                "utf-8",
-                204,
-                "No Content",
-                mapOf("X-Helium-Blocked" to "1"),
+                "text/plain", "utf-8", 403, "Blocked", headers,
                 ByteArrayInputStream(ByteArray(0))
             )
         }
@@ -820,11 +1244,14 @@ class HeliumBlockEngine(private val context: Context) {
         if (!globalEnabled || !cosmeticFilteringEnabled) return null
         if (pageHost != null) {
             val normHost = normalizeHost(pageHost)
-            if (isSiteDisabled(normHost) || matchesDomainHierarchy(normHost, ESSENTIAL_AUTH_DOMAINS)) {
+            // YouTube uses its own precision-tuned ad CSS; skip generic EasyList selectors there
+            if (isYoutubeHost(normHost) || isSiteDisabled(normHost) ||
+                matchesDomainHierarchy(normHost, ESSENTIAL_AUTH_DOMAINS)
+            ) {
                 return null
             }
         }
-        val selectors = cosmeticSelectors.take(180)
+        val selectors = cosmeticSelectors.take(MAX_INJECTED_COSMETICS)
         if (selectors.isEmpty()) return null
         val css = selectors.joinToString(",") + "{display:none!important;visibility:hidden!important;}"
         val escapedCss = css.replace("\\", "\\\\").replace("'", "\\'").replace("\n", "")
@@ -870,36 +1297,49 @@ class HeliumBlockEngine(private val context: Context) {
 
     fun getListLastUpdated(id: String): Long = prefs.getLong("list_updated_$id", 0L)
 
-    fun getTotalActiveRulesCount(): Int = blockedDomains.size + urlSubstrings.size + cosmeticSelectors.size
+    fun getTotalActiveRulesCount(): Int =
+        blockedDomains.size + thirdPartyBlockedDomains.size + urlSubstrings.size +
+            thirdPartySubstrings.size + urlGlobs.size + cosmeticSelectors.size
 
     fun getRuleCountSummary(): String {
-        return "${blockedDomains.size} domains • ${urlSubstrings.size} URL rules • ${cosmeticSelectors.size} CSS"
+        val domCount = blockedDomains.size + thirdPartyBlockedDomains.size
+        val urlCount = urlSubstrings.size + thirdPartySubstrings.size + urlGlobs.size
+        return "$domCount domains • $urlCount URL rules • ${cosmeticSelectors.size} CSS"
     }
 
     suspend fun updateEnabledLists(
         onProgress: (listName: String, index: Int, total: Int) -> Unit = { _, _, _ -> }
     ): ListUpdateResult = withContext(Dispatchers.IO) {
         val targets = FilterListCatalog.ALL_SOURCES.filter { isListEnabled(it.id) }
-        var succeeded = 0
-        var failed = 0
-        val details = mutableListOf<String>()
+        val semaphore = Semaphore(4)
+        val completed = AtomicInteger(0)
+        val reloadLock = Any()
 
-        targets.forEachIndexed { index, source ->
-            withContext(Dispatchers.Main) {
-                onProgress(source.name, index + 1, targets.size)
-            }
-            val result = downloadAndSaveList(source)
-            if (result.isSuccess) {
-                succeeded++
-                val count = result.getOrDefault(0)
-                details.add("✓ ${source.name}: $count rules")
-            } else {
-                failed++
-                details.add("✗ ${source.name}: ${result.exceptionOrNull()?.message ?: "Error"}")
-            }
+        val outcomes = coroutineScope {
+            targets.map { source ->
+                async {
+                    semaphore.withPermit {
+                        val result = downloadAndSaveList(source)
+                        val done = completed.incrementAndGet()
+                        withContext(Dispatchers.Main) {
+                            onProgress(source.name, done, targets.size)
+                        }
+                        if (result.isSuccess) {
+                            // Make newly downloaded rules live immediately as fast lists complete
+                            synchronized(reloadLock) { reloadAllRulesInternal() }
+                            Triple(true, "✓ ${source.name}: ${result.getOrDefault(0)} rules", source.id)
+                        } else {
+                            Triple(false, "✗ ${source.name}: ${result.exceptionOrNull()?.message ?: "Error"}", source.id)
+                        }
+                    }
+                }
+            }.awaitAll()
         }
 
-        reloadAllRulesInternal()
+        val succeeded = outcomes.count { it.first }
+        val failed = outcomes.count { !it.first }
+        val details = outcomes.map { it.second }
+
         ListUpdateResult(
             succeeded = succeeded,
             failed = failed,
@@ -921,8 +1361,8 @@ class HeliumBlockEngine(private val context: Context) {
                         throw IllegalArgumentException("Unsupported scheme: $protocol")
                     }
                     conn = (parsed.openConnection() as HttpURLConnection).apply {
-                        connectTimeout = 12_000
-                        readTimeout = 20_000
+                        connectTimeout = 15_000
+                        readTimeout = 25_000
                         instanceFollowRedirects = false
                         setRequestProperty("Accept-Encoding", "gzip")
                         setRequestProperty("User-Agent", "Helium-Android/${BuildConfig.VERSION_NAME}")
@@ -965,13 +1405,16 @@ class HeliumBlockEngine(private val context: Context) {
                         }
                     }
                 }
-                // Quick count pass
                 val d = HashSet<String>()
+                val d3 = HashSet<String>()
                 val e = HashSet<String>()
-                val s = ArrayList<String>()
+                val e3 = HashSet<String>()
+                val s = HashSet<String>()
+                val s3 = HashSet<String>()
+                val g = ArrayList<GlobUrlRule>()
                 val c = HashSet<String>()
                 tempFile.inputStream().use { stream ->
-                    linesCount = parseStream(stream, source.format, d, e, s, c)
+                    linesCount = parseStream(stream, source.format, d, d3, e, e3, s, s3, g, c)
                 }
                 if (targetFile.exists()) targetFile.delete()
                 if (!tempFile.renameTo(targetFile)) {
@@ -991,19 +1434,32 @@ class HeliumBlockEngine(private val context: Context) {
     }
 
     companion object {
+        const val BLOCK_JS_INTERFACE = "HeliumBlockBridge"
         private const val KEY_GLOBAL_ENABLED = "global_enabled"
         private const val KEY_LAN_BLOCK_ENABLED = "lan_block_enabled"
         private const val KEY_COSMETIC_ENABLED = "cosmetic_enabled"
         private const val KEY_DISABLED_SITES = "disabled_sites"
         private const val KEY_LIFETIME_BLOCKED = "lifetime_blocked"
-        private const val MAX_COSMETIC_SELECTORS = 300
-        private const val MAX_SUBSTRINGS = 600
+        private const val MAX_COSMETIC_SELECTORS = 1400
+        private const val MAX_INJECTED_COSMETICS = 500
+        private const val MAX_SUBSTRINGS = 8000
+        private const val MAX_GLOB_RULES = 1500
         private const val MAX_RULE_LINE_LENGTH = 512
+        private const val AUTO_UPDATE_INTERVAL_MS = 24L * 60L * 60L * 1000L
         private val WHITESPACE_REGEX = Regex("\\s+")
 
         private val IGNORED_HOSTS = setOf(
             "localhost", "localhost.localdomain", "local", "broadcasthost",
             "0.0.0.0", "127.0.0.1", "::1", "ip6-localhost", "ip6-loopback"
+        )
+
+        private val MULTI_PART_TLDS = setOf(
+            "co.uk", "org.uk", "ac.uk", "gov.uk",
+            "com.au", "net.au", "org.au",
+            "com.br", "net.br", "org.br",
+            "com.mx", "org.mx", "co.jp", "ne.jp", "or.jp",
+            "co.in", "net.in", "org.in",
+            "com.ar", "co.za", "co.nz", "co.kr", "com.cn", "com.tw", "com.tr"
         )
 
         private val ESSENTIAL_AUTH_DOMAINS = setOf(
@@ -1029,12 +1485,17 @@ class HeliumBlockEngine(private val context: Context) {
         private val DEFAULT_COSMETIC_SELECTORS = listOf(
             ".adsbygoogle",
             "ins.adsbygoogle",
-            "[id^=\"google_ads_\"]",
-            "[id^=\"div-gpt-ad\"]",
+            ".adsbox",
+            ".ad-box",
             ".ad-banner",
             ".ad-container",
+            ".ad-slot",
             ".advertisement",
-            ".sponsored-content"
+            ".sponsored-content",
+            ".pub_300x250",
+            ".pub_728x90",
+            "[id^=\"google_ads_\"]",
+            "[id^=\"div-gpt-ad\"]"
         )
     }
 }
