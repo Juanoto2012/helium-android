@@ -208,6 +208,7 @@ object HeliumPanels {
         )
 
         binding.rvTabGrid.layoutManager = androidx.recyclerview.widget.GridLayoutManager(activity, 2)
+        (binding.rvTabGrid.itemAnimator as? androidx.recyclerview.widget.SimpleItemAnimator)?.supportsChangeAnimations = false
         binding.rvTabGrid.adapter = adapter
         updateCount()
 
@@ -251,6 +252,18 @@ object HeliumPanels {
                 .show()
         }
 
+        dialog.setOnShowListener {
+            binding.tabSwitcherRoot.alpha = 0f
+            binding.tabSwitcherRoot.scaleX = 0.95f
+            binding.tabSwitcherRoot.scaleY = 0.95f
+            binding.tabSwitcherRoot.animate()
+                .alpha(1f)
+                .scaleX(1f)
+                .scaleY(1f)
+                .setDuration(190L)
+                .setInterpolator(android.view.animation.DecelerateInterpolator())
+                .start()
+        }
         dialog.show()
     }
 

@@ -192,10 +192,12 @@ object SiteDataManager {
                 ?.sortedBy { it.name.lowercase(Locale.ROOT) }
                 ?: emptyList()
             SiteCookieInfo(host = host, cookies = cookies)
-        }.sortedWith(
-            compareByDescending<SiteCookieInfo> { it.cookies.size }
-                .thenBy { it.host }
-        )
+        }
+            .filter { it.cookies.isNotEmpty() }
+            .sortedWith(
+                compareByDescending<SiteCookieInfo> { it.cookies.size }
+                    .thenBy { it.host }
+            )
     }
 
     fun getKnownSitesWithCookies(database: BrowserDatabase): List<SiteCookieInfo> {
@@ -208,7 +210,9 @@ object SiteDataManager {
         }
         return hosts.map { host ->
             SiteCookieInfo(host = host, cookies = getCookiesForHost(host))
-        }.sortedWith(compareByDescending<SiteCookieInfo> { it.cookies.size }.thenBy { it.host })
+        }
+            .filter { it.cookies.isNotEmpty() }
+            .sortedWith(compareByDescending<SiteCookieInfo> { it.cookies.size }.thenBy { it.host })
     }
 
     fun deleteSingleCookie(

@@ -97,9 +97,21 @@ class HeliumPrivacyEngineTest {
         // Explicit YouTube ad endpoints ARE blocked and get clean 200 empty stubs
         assertTrue(engine.shouldBlock("https://m.youtube.com/api/stats/ads?adformat=1", "https://m.youtube.com/watch?v=abc", false).blocked)
         assertTrue(engine.shouldBlock("https://m.youtube.com/youtubei/v1/player/ad_break", "https://m.youtube.com/watch?v=abc", false).blocked)
+        assertTrue(engine.shouldBlock("https://m.youtube.com/api/stats/qoe?adcontext=123", "https://m.youtube.com/watch?v=abc", false).blocked)
+        assertFalse(engine.shouldBlock("https://m.youtube.com/api/stats/qoe?cpn=abc", "https://m.youtube.com/watch?v=abc", false).blocked)
         val ytResp = engine.emptyBlockedResponse("https://m.youtube.com/youtubei/v1/player/ad_break", "https://m.youtube.com/watch?v=abc")
         assertEquals(200, ytResp.statusCode)
         assertEquals("nosniff", ytResp.responseHeaders["X-Content-Type-Options"])
+
+        // YouTube adblock script covers mobile/Shorts/nested payloads and never fast-forwards via playbackRate
+        val ytScript = engine.buildYoutubeAdblockScript("m.youtube.com")!!
+        assertTrue(ytScript.contains("singleColumnBrowseResultsRenderer"))
+        assertTrue(ytScript.contains("looksLikeAdPayload"))
+        assertTrue(ytScript.contains("Response.prototype.text"))
+        assertTrue(ytScript.contains("responseType === 'json'"))
+        assertTrue(ytScript.contains("pruneYtPlayerConfig"))
+        assertTrue(ytScript.contains("ytm-ad-slot-renderer"))
+        assertFalse(ytScript.contains("playbackRate"))
 
         // Generic EasyList cosmetic CSS must skip YouTube
         assertNull(engine.buildCosmeticCssScript("m.youtube.com"))

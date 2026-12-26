@@ -1626,6 +1626,7 @@ class MainActivity : AppCompatActivity() {
 
             override fun onRenderProcessGone(view: WebView?, detail: RenderProcessGoneDetail?): Boolean {
                 runOnUiThread {
+                    if (!isAlive()) return@runOnUiThread
                     clearTabScriptsAndMedia(tab.id)
                     loadingTabIds.remove(tab.id)
                     errorTabMessages.remove(tab.id)
@@ -1651,6 +1652,10 @@ class MainActivity : AppCompatActivity() {
                 loadingTabIds.add(tab.id)
                 if (app.tabManager.activeTabId == tab.id) {
                     binding.webErrorState.visibility = View.GONE
+                    binding.pageProgressBar.animate().cancel()
+                    binding.pageProgressBar.alpha = 1f
+                    binding.pageProgressBar.visibility = View.VISIBLE
+                    binding.pageProgressBar.setProgressCompat(8, false)
                     syncToolbarWithTab(tab)
                 }
                 injectPagePrivacyScripts(view, url)
@@ -2098,24 +2103,29 @@ class MainActivity : AppCompatActivity() {
     @SuppressLint("SetJavaScriptEnabled")
     @Suppress("DEPRECATION")
     private fun applyWebSettings(webView: WebView, tab: BrowserTab) {
+        val desiredJs = app.prefs.javascriptEnabled
+        val desiredDb = !tab.isIncognito
+        val desiredUa = if (tab.isDesktopMode) DESKTOP_USER_AGENT else defaultMobileUserAgent
         webView.settings.apply {
-            javaScriptEnabled = app.prefs.javascriptEnabled
-            domStorageEnabled = true
-            databaseEnabled = !tab.isIncognito
+            if (javaScriptEnabled != desiredJs) javaScriptEnabled = desiredJs
+            if (!domStorageEnabled) domStorageEnabled = true
+            if (databaseEnabled != desiredDb) databaseEnabled = desiredDb
             setGeolocationEnabled(true)
-            mediaPlaybackRequiresUserGesture = false
-            allowFileAccess = false
-            allowFileAccessFromFileURLs = false
-            allowUniversalAccessFromFileURLs = false
-            builtInZoomControls = true
-            displayZoomControls = false
-            textZoom = tab.zoomPercent
-            useWideViewPort = true
-            loadWithOverviewMode = true
+            if (mediaPlaybackRequiresUserGesture) mediaPlaybackRequiresUserGesture = false
+            if (allowFileAccess) allowFileAccess = false
+            if (allowFileAccessFromFileURLs) allowFileAccessFromFileURLs = false
+            if (allowUniversalAccessFromFileURLs) allowUniversalAccessFromFileURLs = false
+            if (!builtInZoomControls) builtInZoomControls = true
+            if (displayZoomControls) displayZoomControls = false
+            if (textZoom != tab.zoomPercent) textZoom = tab.zoomPercent
+            if (!useWideViewPort) useWideViewPort = true
+            if (!loadWithOverviewMode) loadWithOverviewMode = true
             setSupportMultipleWindows(true)
-            javaScriptCanOpenWindowsAutomatically = true
-            mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
-            userAgentString = if (tab.isDesktopMode) DESKTOP_USER_AGENT else defaultMobileUserAgent
+            if (!javaScriptCanOpenWindowsAutomatically) javaScriptCanOpenWindowsAutomatically = true
+            if (mixedContentMode != WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE) {
+                mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+            }
+            if (userAgentString != desiredUa) userAgentString = desiredUa
         }
         if (WebViewFeature.isFeatureSupported(WebViewFeature.SAFE_BROWSING_ENABLE)) {
             runCatching { WebSettingsCompat.setSafeBrowsingEnabled(webView.settings, true) }
@@ -2934,10 +2944,13 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun openPage(pageType: String) {
-        pageLauncher.launch(
-            Intent(this, HeliumPageActivity::class.java)
-                .putExtra(HeliumPageActivity.EXTRA_PAGE_TYPE, pageType)
-        )
+        val intent = Intent(this, HeliumPageActivity::class.java)
+            .putExtra(HeliumPageActivity.EXTRA_PAGE_TYPE, pageType)
+        pageLauncher.launch(intent)
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            @Suppress("DEPRECATION")
+            overridePendingTransition(R.anim.helium_enter, R.anim.helium_exit)
+        }
     }
 
     override fun onResume() {
@@ -2967,13 +2980,14 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun hideKeyboard(view: View) {
+        val token = view.windowToken ?: return
         val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
-        imm.hideSoftInputFromWindow(view.windowToken, 0)
+        imm.hideSoftInputFromWindow(token, 0)
     }
 
     override fun onPause() {
         if (customFullscreenView == null && !isMediaPlaying) {
-            app.tabManager.activeWebView?.onPause()
+            runCatching { app.tabManager.activeWebView?.onPause() }
         }
         CoroutineScope(Dispatchers.IO).launch {
             runCatching { CookieManager.getInstance().flush() }

@@ -27,7 +27,7 @@
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
         android:layout_marginTop="4dp"
-        android:text="v1.0.4 • Lightweight Android Edition"
+        android:text="v1.0.5 • Lightweight Android Edition"
         android:textColor="?attr/colorOnSurfaceVariant"
         android:textSize="13sp" />
 

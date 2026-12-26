@@ -114,10 +114,15 @@ class HeliumPageActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         app = application as HeliumApplication
         super.onCreate(savedInstanceState)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            overrideActivityTransition(OVERRIDE_TRANSITION_OPEN, R.anim.helium_enter, R.anim.helium_exit)
+            overrideActivityTransition(OVERRIDE_TRANSITION_CLOSE, R.anim.helium_pop_enter, R.anim.helium_pop_exit)
+        }
         enableEdgeToEdge()
 
         binding = ActivityHeliumPageBinding.inflate(layoutInflater)
         setContentView(binding.root)
+        (binding.rvPageList.itemAnimator as? androidx.recyclerview.widget.SimpleItemAnimator)?.supportsChangeAnimations = false
 
         val isNight = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
             Configuration.UI_MODE_NIGHT_YES
@@ -157,6 +162,18 @@ class HeliumPageActivity : AppCompatActivity() {
 
     private fun openPage(type: String) {
         startActivity(Intent(this, HeliumPageActivity::class.java).putExtra(EXTRA_PAGE_TYPE, type))
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            @Suppress("DEPRECATION")
+            overridePendingTransition(R.anim.helium_enter, R.anim.helium_exit)
+        }
+    }
+
+    override fun finish() {
+        super.finish()
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            @Suppress("DEPRECATION")
+            overridePendingTransition(R.anim.helium_pop_enter, R.anim.helium_pop_exit)
+        }
     }
 
     private fun returnUrlAndClose(url: String) {
@@ -612,26 +629,31 @@ class HeliumPageActivity : AppCompatActivity() {
 
         fun updateSummary() {
             val totalCookies = allSites.sumOf { it.cookies.size }
-            val sitesWithCookies = allSites.count { it.cookies.isNotEmpty() }
-            binding.tvPageSummary.text =
-                "$sitesWithCookies sites with cookies • $totalCookies stored cookies • ${allSites.size} total domains"
+            binding.tvPageSummary.text = if (allSites.isEmpty()) {
+                "No active cookies stored"
+            } else {
+                val siteLabel = if (allSites.size == 1) "1 site" else "${allSites.size} sites"
+                val cookieLabel = if (totalCookies == 1) "1 cookie" else "$totalCookies cookies"
+                "$siteLabel • $cookieLabel active"
+            }
         }
 
         fun filterRows(query: String): List<PanelRowItem> {
             val q = query.trim().lowercase()
             return allSites
                 .filter { site ->
-                    q.isEmpty() ||
-                        site.host.contains(q) ||
-                        site.cookies.any { c ->
-                            c.name.lowercase().contains(q) || c.hostKey.lowercase().contains(q)
-                        }
+                    site.cookies.isNotEmpty() && (
+                        q.isEmpty() ||
+                            site.host.contains(q) ||
+                            site.cookies.any { c ->
+                                c.name.lowercase().contains(q) || c.hostKey.lowercase().contains(q)
+                            }
+                        )
                 }
                 .map { site ->
                     val count = site.cookies.size
-                    val preview = when {
-                        count == 0 -> "0 active cookies • Tap trash to clear site storage"
-                        count == 1 -> "1 cookie • ${site.cookies.first().name}"
+                    val preview = when (count) {
+                        1 -> "1 cookie • ${site.cookies.first().name}"
                         else -> "$count cookies • ${site.cookies.take(3).joinToString(", ") { it.name }}"
                     }
                     PanelRowItem(

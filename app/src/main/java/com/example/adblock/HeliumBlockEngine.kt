@@ -652,11 +652,10 @@ class HeliumBlockEngine(private val context: Context) {
 
     private fun isYoutubeAdRequest(lowerUrl: String, reqHost: String): Boolean {
         if (reqHost == "ad.youtube.com" || reqHost == "ads.youtube.com" ||
-            reqHost == "static.doubleclick.net" || reqHost == "s0.2mdn.net" ||
-            reqHost == "googleads.g.doubleclick.net" || reqHost == "pubads.g.doubleclick.net" ||
-            reqHost == "securepubads.g.doubleclick.net" ||
-            reqHost == "ad.doubleclick.net" || reqHost == "adservice.google.com" ||
-            reqHost == "tpc.googlesyndication.com" || reqHost == "pagead2.googlesyndication.com"
+            reqHost == "doubleclick.net" || reqHost.endsWith(".doubleclick.net") ||
+            reqHost == "googlesyndication.com" || reqHost.endsWith(".googlesyndication.com") ||
+            reqHost == "googleadservices.com" || reqHost.endsWith(".googleadservices.com") ||
+            reqHost == "s0.2mdn.net" || reqHost == "adservice.google.com"
         ) {
             return true
         }
@@ -667,7 +666,8 @@ class HeliumBlockEngine(private val context: Context) {
                 lowerUrl.contains("/pcs/activeview") ||
                 lowerUrl.contains("/get_midroll_") ||
                 lowerUrl.contains("/youtubei/v1/player/ad_break") ||
-                (lowerUrl.contains("/error_204?") && lowerUrl.contains("ad_"))
+                (lowerUrl.contains("/api/stats/qoe") && (lowerUrl.contains("adcontext=") || lowerUrl.contains("adformat="))) ||
+                ((lowerUrl.contains("/error_204?") || lowerUrl.contains("/generate_204?")) && lowerUrl.contains("ad_"))
         }
         return false
     }
@@ -851,10 +851,15 @@ class HeliumBlockEngine(private val context: Context) {
                     'ytm-promoted-sparkles-text-search-renderer',
                     'ytm-promoted-video-renderer',
                     'ytm-companion-slot-renderer',
+                    'ytm-companion-ad-renderer',
                     'ytm-ad-slot-renderer',
                     'ytm-statement-banner-renderer',
                     'ytm-in-feed-ad-layout-renderer',
                     'ytm-reel-multi-format-link-renderer',
+                    'ytm-reel-player-overlay-renderer .ad-badge',
+                    'ytm-rich-item-renderer:has(ytm-ad-slot-renderer)',
+                    'ytm-rich-item-renderer:has(ad-slot-renderer)',
+                    'ytm-item-section-renderer:has(ytm-ad-slot-renderer)',
                     'ytd-ad-slot-renderer',
                     'ytd-promoted-video-renderer',
                     'ytd-display-ad-renderer',
@@ -863,16 +868,25 @@ class HeliumBlockEngine(private val context: Context) {
                     'ytd-statement-banner-renderer',
                     'ytd-promoted-sparkles-web-renderer',
                     'ytd-compact-promoted-video-renderer',
+                    'ytd-companion-slot-renderer',
+                    'ytd-merch-shelf-renderer',
+                    'ytd-rich-item-renderer:has(ad-slot-renderer)',
+                    'ytd-rich-item-renderer:has(ytd-ad-slot-renderer)',
                     'ytd-engagement-panel-section-list-renderer[target-id="engagement-panel-ads"]',
                     'ytd-enforcement-message-view-model',
                     'ad-slot-renderer',
+                    '[is-ad]',
                     '#masthead-ad',
                     '#player-ads',
+                    '.ytp-ad-module',
                     '.ytp-ad-overlay-container',
+                    '.ytp-ad-player-overlay-layout',
+                    '.ytp-ad-text-overlay',
                     '.ytp-ad-action-interstitial',
                     '.ytp-ad-image-overlay',
+                    '.ytp-ad-persistent-progress-bar-container',
                     '.ytp-featured-product'
-                  ].join(',') + '{display:none!important;visibility:hidden!important;height:0!important;min-height:0!important;}';
+                  ].join(',') + '{display:none!important;visibility:hidden!important;height:0!important;min-height:0!important;pointer-events:none!important;}';
                   root.appendChild(st);
                 };
                 injectCss();
@@ -882,6 +896,8 @@ class HeliumBlockEngine(private val context: Context) {
 
                 var AD_RENDERER_KEYS = [
                   'adSlotRenderer',
+                  'adInfoRenderer',
+                  'instreamAdPlayerOverlayRenderer',
                   'promotedSparklesWebRenderer',
                   'promotedSparklesTextSearchRenderer',
                   'promotedVideoRenderer',
@@ -900,16 +916,32 @@ class HeliumBlockEngine(private val context: Context) {
                     if (AD_RENDERER_KEYS[k] in item) return true;
                   }
                   if (item.richItemRenderer && item.richItemRenderer.content &&
-                      item.richItemRenderer.content.adSlotRenderer) {
+                      (item.richItemRenderer.content.adSlotRenderer ||
+                       item.richItemRenderer.content.inFeedAdLayoutRenderer)) {
                     return true;
                   }
                   return false;
                 };
 
+                var CHILD_KEYS = [
+                  'playerResponse', 'raw_player_response', 'args', 'contents', 'content',
+                  'tabs', 'tabRenderer',
+                  'singleColumnBrowseResultsRenderer', 'twoColumnBrowseResultsRenderer',
+                  'twoColumnWatchNextResults', 'singleColumnWatchNextResults',
+                  'secondaryResults', 'watchNextSecondaryResultsRenderer',
+                  'results', 'sectionListRenderer', 'itemSectionRenderer',
+                  'richGridRenderer', 'gridRenderer', 'shelfRenderer', 'items',
+                  'onResponseReceivedEndpoints', 'onResponseReceivedActions',
+                  'onResponseReceivedCommands', 'appendContinuationItemsAction',
+                  'engagementPanels', 'entries', 'overlay', 'playerOverlays',
+                  'reelSequenceItemRenderer', 'reelPlayerOverlayRenderer',
+                  'reelShelfRenderer', 'reelWatchEndpoint'
+                ];
+
                 var pruneAds = function(obj, depth, seen) {
                   if (!obj || typeof obj !== 'object') return false;
                   depth = depth || 0;
-                  if (depth > 10) return false;
+                  if (depth > 18) return false;
                   if (!seen) seen = (typeof WeakSet === 'function') ? new WeakSet() : null;
                   if (seen) {
                     if (seen.has(obj)) return false;
@@ -942,21 +974,16 @@ class HeliumBlockEngine(private val context: Context) {
                     obj.adSlots = [];
                     changed = true;
                   }
-                  if ('adBreakHeartbeatParams' in obj) {
-                    delete obj.adBreakHeartbeatParams;
-                    changed = true;
-                  }
-                  if ('adBreakParams' in obj) {
-                    delete obj.adBreakParams;
-                    changed = true;
-                  }
-                  if ('ssapConfig' in obj) {
-                    delete obj.ssapConfig;
-                    changed = true;
-                  }
-                  if ('daiConfig' in obj) {
-                    delete obj.daiConfig;
-                    changed = true;
+                  var dropKeys = [
+                    'adBreakHeartbeatParams', 'adBreakParams', 'ssapConfig', 'daiConfig',
+                    'adRequestId', 'adLoggingData', 'adInfoRenderer',
+                    'instreamAdPlayerOverlayRenderer'
+                  ];
+                  for (var dk = 0; dk < dropKeys.length; dk++) {
+                    if (dropKeys[dk] in obj) {
+                      delete obj[dropKeys[dk]];
+                      changed = true;
+                    }
                   }
                   if (obj.auxiliaryUi && obj.auxiliaryUi.messageRenderers &&
                       obj.auxiliaryUi.messageRenderers.bkaEnforcementMessageViewModel) {
@@ -968,16 +995,8 @@ class HeliumBlockEngine(private val context: Context) {
                     changed = true;
                   }
 
-                  var childKeys = [
-                    'playerResponse', 'raw_player_response', 'args', 'contents',
-                    'twoColumnWatchNextResults', 'singleColumnWatchNextResults',
-                    'results', 'sectionListRenderer', 'itemSectionRenderer',
-                    'richGridRenderer', 'onResponseReceivedEndpoints',
-                    'onResponseReceivedActions', 'appendContinuationItemsAction',
-                    'engagementPanels', 'entries', 'reelWatchEndpoint'
-                  ];
-                  for (var c = 0; c < childKeys.length; c++) {
-                    var key = childKeys[c];
+                  for (var c = 0; c < CHILD_KEYS.length; c++) {
+                    var key = CHILD_KEYS[c];
                     var child = obj[key];
                     if (child && typeof child === 'object') {
                       if (pruneAds(child, depth + 1, seen)) changed = true;
@@ -987,12 +1006,18 @@ class HeliumBlockEngine(private val context: Context) {
                 };
 
                 var looksLikeAdPayload = function(txt) {
-                  return txt && txt.length > 40 && (
+                  return typeof txt === 'string' && txt.length > 40 && (
                     txt.indexOf('"adPlacements"') !== -1 ||
                     txt.indexOf('"playerAds"') !== -1 ||
                     txt.indexOf('"adSlots"') !== -1 ||
                     txt.indexOf('"adBreakHeartbeatParams"') !== -1 ||
+                    txt.indexOf('"adBreakParams"') !== -1 ||
                     txt.indexOf('"adSlotRenderer"') !== -1 ||
+                    txt.indexOf('"adInfoRenderer"') !== -1 ||
+                    txt.indexOf('"instreamAdPlayerOverlayRenderer"') !== -1 ||
+                    txt.indexOf('"inFeedAdLayoutRenderer"') !== -1 ||
+                    txt.indexOf('"ssapConfig"') !== -1 ||
+                    txt.indexOf('"daiConfig"') !== -1 ||
                     txt.indexOf('"bkaEnforcementMessageViewModel"') !== -1 ||
                     txt.indexOf('"promotedVideoRenderer"') !== -1 ||
                     txt.indexOf('"promotedSparklesWebRenderer"') !== -1
@@ -1009,6 +1034,28 @@ class HeliumBlockEngine(private val context: Context) {
                     url.indexOf('/get_midroll_info') !== -1;
                 };
 
+                var pruneYtPlayerConfig = function() {
+                  try {
+                    var yp = window.ytplayer;
+                    if (!yp || typeof yp !== 'object') return;
+                    if (yp.bootstrapPlayerResponse && typeof yp.bootstrapPlayerResponse === 'object') {
+                      pruneAds(yp.bootstrapPlayerResponse, 0, null);
+                    }
+                    if (yp.config && yp.config.args) {
+                      var args = yp.config.args;
+                      if (args.raw_player_response && typeof args.raw_player_response === 'object') {
+                        pruneAds(args.raw_player_response, 0, null);
+                      }
+                      if (typeof args.player_response === 'string' && looksLikeAdPayload(args.player_response)) {
+                        var parsed = JSON.parse(args.player_response);
+                        if (pruneAds(parsed, 0, null)) {
+                          args.player_response = JSON.stringify(parsed);
+                        }
+                      }
+                    }
+                  } catch(e) {}
+                };
+
                 if (!window.__heliumYtJsonHooked) {
                   window.__heliumYtJsonHooked = true;
                   var origParse = JSON.parse;
@@ -1016,12 +1063,7 @@ class HeliumBlockEngine(private val context: Context) {
                     var result = origParse.apply(this, arguments);
                     try {
                       var src = arguments[0];
-                      if (typeof src === 'string' && src.length > 80 &&
-                          result && typeof result === 'object' &&
-                          (Array.isArray(result.adPlacements) ||
-                           Array.isArray(result.playerAds) ||
-                           Array.isArray(result.adSlots) ||
-                           'adBreakHeartbeatParams' in result)) {
+                      if (result && typeof result === 'object' && looksLikeAdPayload(src)) {
                         pruneAds(result, 0, null);
                       }
                     } catch(e) {}
@@ -1059,22 +1101,43 @@ class HeliumBlockEngine(private val context: Context) {
                     });
                   } catch(e) {}
                 }
+                pruneYtPlayerConfig();
 
-                if (!window.__heliumYtRespJsonHooked && typeof Response !== 'undefined' && Response.prototype.json) {
+                if (!window.__heliumYtRespJsonHooked && typeof Response !== 'undefined') {
                   window.__heliumYtRespJsonHooked = true;
-                  var origJson = Response.prototype.json;
-                  Response.prototype.json = function() {
-                    var respUrl = '';
-                    try { respUrl = this.url || ''; } catch(e) {}
-                    var p = origJson.apply(this, arguments);
-                    if (!isYtApiUrl(respUrl)) return p;
-                    return p.then(function(data) {
-                      try {
-                        if (data && typeof data === 'object') pruneAds(data, 0, null);
-                      } catch(e) {}
-                      return data;
-                    });
-                  };
+                  if (Response.prototype.json) {
+                    var origJson = Response.prototype.json;
+                    Response.prototype.json = function() {
+                      var respUrl = '';
+                      try { respUrl = this.url || ''; } catch(e) {}
+                      var p = origJson.apply(this, arguments);
+                      if (!isYtApiUrl(respUrl)) return p;
+                      return p.then(function(data) {
+                        try {
+                          if (data && typeof data === 'object') pruneAds(data, 0, null);
+                        } catch(e) {}
+                        return data;
+                      });
+                    };
+                  }
+                  if (Response.prototype.text) {
+                    var origText = Response.prototype.text;
+                    Response.prototype.text = function() {
+                      var respUrl = '';
+                      try { respUrl = this.url || ''; } catch(e) {}
+                      var p = origText.apply(this, arguments);
+                      if (!isYtApiUrl(respUrl)) return p;
+                      return p.then(function(txt) {
+                        try {
+                          if (looksLikeAdPayload(txt)) {
+                            var obj = JSON.parse(txt);
+                            if (pruneAds(obj, 0, null)) return JSON.stringify(obj);
+                          }
+                        } catch(e) {}
+                        return txt;
+                      });
+                    };
+                  }
                 }
 
                 if (!window.__heliumYtFetchHooked && typeof window.fetch === 'function') {
@@ -1093,7 +1156,7 @@ class HeliumBlockEngine(private val context: Context) {
                       if (!resp || !resp.ok) return resp;
                       var ctype = '';
                       try { ctype = (resp.headers.get('content-type') || '').toLowerCase(); } catch(e) {}
-                      if (ctype.indexOf('json') === -1) return resp;
+                      if (ctype && ctype.indexOf('json') === -1 && ctype.indexOf('text') === -1) return resp;
                       return resp.clone().text().then(function(txt) {
                         try {
                           if (!looksLikeAdPayload(txt)) return resp;
@@ -1142,24 +1205,78 @@ class HeliumBlockEngine(private val context: Context) {
                       }
                     });
                   }
+                  var respDesc = Object.getOwnPropertyDescriptor(XMLHttpRequest.prototype, 'response');
+                  if (respDesc && respDesc.get) {
+                    Object.defineProperty(XMLHttpRequest.prototype, 'response', {
+                      configurable: true,
+                      get: function() {
+                        var raw = respDesc.get.call(this);
+                        try {
+                          if (this.readyState === 4 && isYtApiUrl(this.__heliumUrl)) {
+                            if (this.responseType === 'json' && raw && typeof raw === 'object') {
+                              pruneAds(raw, 0, null);
+                            } else if ((!this.responseType || this.responseType === 'text') && looksLikeAdPayload(raw)) {
+                              var parsed = JSON.parse(raw);
+                              if (pruneAds(parsed, 0, null)) return JSON.stringify(parsed);
+                            }
+                          }
+                        } catch(e) {}
+                        return raw;
+                      }
+                    });
+                  }
                 }
 
                 if (!window.__heliumYtSkipTimer) {
                   window.__heliumYtSkipTimer = setInterval(function() {
                     try {
                       if (document.hidden) return;
+                      if (!document.getElementById(AD_STYLE_ID)) injectCss();
+                      pruneYtPlayerConfig();
                       var path = location.pathname || '';
                       if (path.indexOf('/watch') !== 0 && path.indexOf('/shorts') !== 0) return;
+
                       var skipBtns = document.querySelectorAll(
                         '.ytp-ad-skip-button, .ytp-skip-ad-button, .ytp-ad-skip-button-modern, ' +
-                        '.ytp-ad-skip-button-slot button, .ytp-ad-overlay-close-button, ' +
-                        'button[aria-label="Skip ad"], button[aria-label="Skip"]'
+                        '.ytp-ad-skip-button-slot button, .ytp-ad-skip-button-container button, ' +
+                        '.ytp-ad-overlay-close-button, .ytm-ad-skip-button, ' +
+                        'button[aria-label="Skip ad"], button[aria-label="Skip"], ' +
+                        'button[aria-label*="Skip Ad" i], button[aria-label*="Omitir" i], button[aria-label*="Saltar" i]'
                       );
                       for (var i = 0; i < skipBtns.length; i++) {
                         try { skipBtns[i].click(); } catch(e) {}
                       }
+
+                      var player = document.querySelector('#movie_player, .html5-video-player');
+                      var video = player ? player.querySelector('video') : document.querySelector('video');
+                      var adActive = Boolean(
+                        player && (player.classList.contains('ad-showing') || player.classList.contains('ad-interrupting'))
+                      );
+                      if (video) {
+                        if (adActive) {
+                          if (!window.__heliumAdMuted) {
+                            window.__heliumPrevMuted = Boolean(video.muted);
+                            window.__heliumAdMuted = true;
+                            video.muted = true;
+                          }
+                          var dur = video.duration;
+                          if (isFinite(dur) && dur > 0 && dur < 600 && video.currentTime < dur - 0.15) {
+                            var skipKey = String(Math.round(dur * 10));
+                            if (window.__heliumLastAdSkipKey !== skipKey) {
+                              window.__heliumLastAdSkipKey = skipKey;
+                              try { video.currentTime = dur; } catch(e) {}
+                            }
+                          }
+                        } else {
+                          window.__heliumLastAdSkipKey = '';
+                          if (window.__heliumAdMuted) {
+                            video.muted = Boolean(window.__heliumPrevMuted);
+                            window.__heliumAdMuted = false;
+                          }
+                        }
+                      }
                     } catch(e) {}
-                  }, 500);
+                  }, 300);
                 }
               } catch(e) {}
             })();
